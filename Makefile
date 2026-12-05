@@ -31,7 +31,7 @@ YAMLFMT_VERSION := v0.21.0
 # renovate: datasource=go depName=golang.org/x/tools
 GOIMPORTS_VERSION := v0.53.0
 # renovate: datasource=go depName=github.com/go-gremlins/gremlins
-GREMLINS_VERSION := v0.6.0
+GREMLINS_VERSION := v0.7.0
 # renovate: datasource=go depName=github.com/google/go-licenses
 GO_LICENSES_VERSION := v1.6.0
 
