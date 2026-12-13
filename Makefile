@@ -29,7 +29,7 @@ GOSEC_VERSION := v2.30.0
 # renovate: datasource=go depName=github.com/google/yamlfmt
 YAMLFMT_VERSION := v0.21.0
 # renovate: datasource=go depName=golang.org/x/tools
-GOIMPORTS_VERSION := v0.53.0
+GOIMPORTS_VERSION := v0.54.0
 # renovate: datasource=go depName=github.com/go-gremlins/gremlins
 GREMLINS_VERSION := v0.8.0
 # renovate: datasource=go depName=github.com/google/go-licenses
