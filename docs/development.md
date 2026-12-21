@@ -180,7 +180,7 @@ mise run coverage         # Run tests with coverage
 mise run coverage-check   # Fail below the coverage threshold
 
 # Code quality
-mise run lint             # Run every git hook on all files
+mise run lint             # Run the pre-commit hooks on all files (not commit-msg)
 mise run lint-config      # Validate .golangci.yml
 mise run format           # Format Go and YAML files
 
