@@ -9,9 +9,13 @@ A construct this lexer cannot read raises ValueError, which the caller blocks on
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 OP_CHARS = frozenset(";&|()<>")
+# `case WORD in`, and the `esac` that closes it, as words of a captured body.
+CASE_START = re.compile(r"(?:^|[\s;&|(])case\s+\S+\s+in(?:\s|$)")
+ESAC = re.compile(r"(?:^|[\s;&|])esac(?:[\s;&|)]|$)")
 SPACE = frozenset(" \t\r")
 # Words that can come before a command's name in the same simple command.
 RESERVED = frozenset({"}", "!", "if", "then", "else", "elif", "do", "while", "until", "coproc"})
@@ -218,7 +222,15 @@ def capture_paren(text: str, pos: int) -> tuple[str, int]:
         end += 2 if char == "\\" and quote != "'" else 1
     if depth:
         raise ValueError(f"unterminated {text[pos : pos + 2]}")
-    return text[pos + 2 : end - 1], end
+    return refuse_open_case(text[pos + 2 : end - 1], text[pos : pos + 2]), end
+
+
+def refuse_open_case(body: str, opener: str) -> str:
+    """Returns body, unless a case pattern's ) closed it early: then it opens a case it
+    never closes, and the rest of that case would go unchecked."""
+    if CASE_START.search(body) and not ESAC.search(body):
+        raise ValueError(f"a case pattern's ) ends {opener}; write the pattern as (pattern)")
+    return body
 
 
 def scan_substitutions(text: str) -> list[str]:
