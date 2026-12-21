@@ -16,9 +16,10 @@
 HOOK_REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 
 # Runs the python3 pinned in mise.toml with the given arguments. -C makes mise
-# read this repository's mise.toml whatever the current directory is.
+# read this repository's mise.toml whatever the current directory is. -B writes
+# no __pycache__ into the checkout when a scanner imports a module beside it.
 hook_python() {
-  mise -C "$HOOK_REPO_ROOT" exec -- python3 "$@"
+  mise -C "$HOOK_REPO_ROOT" exec -- python3 -B "$@"
 }
 
 # Reads a Claude Code hook payload (JSON) on stdin and prints
