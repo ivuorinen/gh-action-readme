@@ -1,8 +1,18 @@
 ---
+# This file pins no versions. The builtin hooks ship with prek, and every local
+# hook runs a binary pinned in mise.toml, so the git hook, `mise run lint` and
+# CI's Lint job run the same versions. Entries go through `mise exec --` so a
+# commit made from a shell without mise activated still finds the binaries.
+# Install the git hooks with
+#   mise exec -- prek install --hook-command 'mise exec -- prek'
+# so the installed hooks start prek through mise too.
+default_install_hook_types: [pre-commit, commit-msg]
+# Hooks without `stages:` run only on pre-commit; otherwise the commit-msg hook
+# would run every file check a second time on each commit.
+default_stages: [pre-commit]
+
 repos:
-  # Built-in pre-commit hooks
-  - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v6.0.0
+  - repo: builtin
     hooks:
       - id: detect-private-key
       - id: trailing-whitespace
@@ -25,70 +35,76 @@ repos:
       - id: pretty-format-json
         args: [--autofix, --no-sort-keys]
 
-  # YAML formatting with yamlfmt (replaces yamllint for formatting)
-  - repo: https://github.com/google/yamlfmt
-    rev: v0.21.0
-    hooks:
-      - id: yamlfmt
-        exclude: "^testdata/"
-
-  # Markdown linting with markdownlint-cli2 (excluding legacy files)
-  - repo: https://github.com/DavidAnson/markdownlint-cli2
-    rev: v0.24.2
-    hooks:
-      - id: markdownlint-cli2
-        args: [--fix]
-        exclude: "^testdata/"
-
-  # EditorConfig checking
-  - repo: https://github.com/editorconfig-checker/editorconfig-checker
-    rev: v4.0.2
-    hooks:
-      - id: editorconfig-checker
-        alias: ec
-
-  # Go formatting, imports, and linting
-  - repo: https://github.com/TekWizely/pre-commit-golang
-    rev: v1.0.0-rc.4
-    hooks:
-      - id: go-imports-repo
-        args: [-w]
-      - id: go-mod-tidy
-      - id: golangci-lint-repo-mod
-        args: [--fix]
-
-  # Shell formatting and linting
-  - repo: https://github.com/scop/pre-commit-shfmt
-    rev: v3.12.0-2
-    hooks:
-      - id: shfmt
-
-  # Shell script static analysis (covers .claude/hooks/, which enforce repo rules)
-  - repo: https://github.com/shellcheck-py/shellcheck-py
-    rev: v0.11.0.1
-    hooks:
-      - id: shellcheck
-
-  # Repo-rule enforcement that must not depend on an agent hook firing.
   - repo: local
     hooks:
+      # golangci-lint also formats: .golangci.yml enables gofmt, goimports and
+      # golines with `fix: true`, so no separate goimports hook is needed.
+      - id: go-mod-tidy
+        name: go mod tidy
+        entry: mise exec -- go mod tidy
+        language: system
+        files: (\.go$)|(\bgo\.mod$)
+        pass_filenames: false
+        require_serial: true
+      # CI's Lint job skips this hook (SKIP=golangci-lint) and runs
+      # golangci-lint through golangci-lint-action instead, for inline
+      # annotations; both use the binary pinned in mise.toml.
+      - id: golangci-lint
+        name: golangci-lint
+        entry: mise exec -- golangci-lint run
+        language: system
+        files: (\.go$)|(\bgo\.mod$)
+        pass_filenames: false
+        require_serial: true
+      - id: yamlfmt
+        name: yamlfmt
+        entry: mise exec -- yamlfmt
+        language: system
+        types: [yaml]
+        exclude: "^testdata/"
+      # rumdl reads .markdownlint.json, the rules markdownlint-cli2 used.
+      - id: rumdl
+        name: rumdl
+        entry: mise exec -- rumdl check --fix
+        language: system
+        types: [markdown]
+        exclude: "^testdata/"
+      - id: editorconfig-checker
+        name: editorconfig-checker
+        alias: ec
+        entry: mise exec -- editorconfig-checker
+        language: system
+        types: [text]
+      - id: shfmt
+        name: shfmt
+        entry: mise exec -- shfmt --write
+        language: system
+        types: [shell]
+        exclude_types: [csh, tcsh, zsh]
+      # Covers .claude/hooks/, which enforce repo rules. shellcheck cannot
+      # parse zsh; require_serial lets it follow `source` across files.
+      - id: shellcheck
+        name: shellcheck
+        entry: mise exec -- shellcheck
+        language: system
+        types: [shell]
+        exclude_types: [zsh]
+        require_serial: true
+      # Repo-rule enforcement that must not depend on an agent hook firing.
       - id: no-inline-yaml-in-tests
         name: no inline YAML in tests
-        entry: python3 .claude/hooks/inline_yaml_scan.py
+        entry: mise exec -- python3 .claude/hooks/inline_yaml_scan.py
         language: system
         files: _test\.go$
-
-  # GitHub Actions linting
-  - repo: https://github.com/rhysd/actionlint
-    rev: v1.7.12
-    hooks:
       - id: actionlint
-        args: ["-shellcheck="]
-
-  # Commit message linting
-  - repo: https://github.com/alessandrojcm/commitlint-pre-commit-hook
-    rev: v9.27.0
-    hooks:
-      - id: commitlint
+        name: actionlint
+        entry: mise exec -- actionlint -shellcheck=
+        language: system
+        types: [yaml]
+        files: ^\.github/workflows/
+      # Commit messages: rules in committed.toml.
+      - id: committed
+        name: committed
+        entry: mise exec -- committed --fixup --wip --commit-file
+        language: system
         stages: [commit-msg]
-        additional_dependencies: ["@commitlint/config-conventional"]
