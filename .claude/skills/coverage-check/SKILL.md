@@ -5,7 +5,9 @@ description: Run test coverage check and report per-package breakdown highlighti
 
 Run the following in the project root:
 
-1. `mise run coverage-check` — verifies overall coverage meets the 72.0% gate. Report PASS or FAIL.
+1. `mise run coverage-check` — compares overall coverage with `COVERAGE_THRESHOLD`, 72.0% when unset.
+    - Report the effective threshold, as the task's ✅ or ❌ line names it, and PASS or FAIL against it.
+    - When `COVERAGE_THRESHOLD` is set to another value, say so: this result is then not the 72% gate result (step 7).
 
 2. `go test -coverprofile=coverage.out -covermode=atomic ./...` followed by `go tool cover -func=coverage.out`
 
@@ -26,4 +28,5 @@ Run the following in the project root:
 
 6. List all packages below 80% (target misses) separately.
 
-7. State clearly: PASS (≥72% overall) or FAIL (<72% overall).
+7. State clearly the 72% gate result, from the `total:` line: PASS (≥72% overall) or FAIL (<72% overall).
+    - Report it separately from step 1's result whenever the effective threshold there is not 72.0%.
