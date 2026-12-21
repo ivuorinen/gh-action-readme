@@ -13,38 +13,67 @@
 #      generated, not committed (see .gitignore).
 #
 # `go list -deps .` walks the main package's imports, so test-only modules are
-# excluded: they are not in the shipped binary.
+# excluded: they are not in the shipped binary. It runs once for each GOOS the
+# release builds (.goreleaser.yaml), because some imports are per OS, such as
+# cobra's mousetrap on windows; the architecture does not change the set.
 set -euo pipefail
+
+# Byte order for `sort` and for the glob over each module's files, so every
+# machine writes the same file.
+export LC_ALL=C
 
 allowed="Apache-2.0,BSD-2-Clause,BSD-3-Clause,ISC,MIT,MPL-2.0,Unlicense,0BSD"
 osv-scanner scan source --licenses="$allowed" -r .
 
 out=THIRD_PARTY_LICENSES.md
-module=$(go list -m)
+# The module that owns the main package (`go list -m` lists every module of a
+# go.work workspace).
+module=$(go list -f '{{.Module.Path}}' .)
 # Captured before the loop, not read through process substitution, so a failing
-# `go list` fails the task instead of producing an empty notices file.
-# LC_ALL=C: byte order, so every machine writes the same file.
-mods=$(go list -deps -f '{{with .Module}}{{.Path}}{{"\t"}}{{.Version}}{{"\t"}}{{.Dir}}{{end}}' . | LC_ALL=C sort -u)
+# `go list` fails the task instead of producing an empty notices file. "|"
+# separates the fields because `read` merges runs of a whitespace IFS: with a
+# tab, an empty version let the directory slide into its place.
+mods=$(
+	for goos in linux darwin windows; do
+		GOOS=$goos CGO_ENABLED=0 go list -deps \
+			-f '{{with .Module}}{{.Path}}|{{.Version}}|{{.Dir}}{{end}}' . || exit 1
+	done | sort -u
+)
+
+# A license file as modules name it: LICENSE or LICENCE, COPYING, NOTICE and
+# UNLICENSE with any suffix (LICENSE-MIT, NOTICE.txt), and MIT-LICENSE, in any
+# case. A Go source such as license.go is code, not a license.
+shopt -s nocasematch
+is_license() {
+	case $1 in
+	*.go) return 1 ;;
+	LICEN[CS]E* | COPYING* | NOTICE* | UNLICEN[CS]E* | MIT[-_]LICEN[CS]E*) return 0 ;;
+	*) return 1 ;;
+	esac
+}
 
 body=$(mktemp)
 trap 'rm -f "$body"' EXIT
 count=0
 fence="\`\`\`"
 
-while IFS=$'\t' read -r path version dir; do
+while IFS='|' read -r path version dir; do
 	[ -n "${dir:-}" ] || continue
 	[ "$path" != "$module" ] || continue
-	# A module can ship both a license and a NOTICE; it still counts once.
+	# A module can ship several license files (a license and a NOTICE); it
+	# still counts once.
 	found=0
-	for f in LICENSE LICENSE.txt LICENSE.md COPYING NOTICE; do
-		[ -f "$dir/$f" ] || continue
-		text=$(<"$dir/$f")
+	for file in "$dir"/*; do
+		name=${file##*/}
+		[ -f "$file" ] || continue
+		is_license "$name" || continue
+		text=$(<"$file")
 		# Trim leading and trailing whitespace, as strings.TrimSpace did in the
 		# generator this replaces.
 		text="${text#"${text%%[![:space:]]*}"}"
 		text="${text%"${text##*[![:space:]]}"}"
-		printf '\n---\n\n## %s %s\n\n_License file: %s_\n\n%s\n%s\n%s\n' \
-			"$path" "$version" "$f" "$fence" "$text" "$fence" >>"$body"
+		printf '\n---\n\n## %s\n\n_License file: %s_\n\n%s\n%s\n%s\n' \
+			"$path${version:+ $version}" "$name" "$fence" "$text" "$fence" >>"$body"
 		found=1
 	done
 	count=$((count + found))
