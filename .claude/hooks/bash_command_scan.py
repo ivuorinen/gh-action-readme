@@ -343,9 +343,14 @@ def check_gen(args: list[str], ctx: Context) -> str | None:
 
 
 def check_go(args: list[str], ctx: Context) -> str | None:
-    """go run ... gen ...: gen's arguments follow the first `gen`. A gen word that is
-    something else, such as a build tag, only makes this block more."""
-    return check_gen(args[args.index("gen") + 1 :], ctx) if args[:1] == ["run"] and "gen" in args else None
+    """go run ... gen ...: a build flag's value can be the word gen too (-tags gen), so
+    the words after every gen are checked as gen's arguments."""
+    if args[:1] == ["run"]:
+        for i, word in enumerate(args):
+            reason = check_gen(args[i + 1 :], ctx) if word == "gen" else None
+            if reason:
+                return reason
+    return None
 
 
 # --- dispatch -------------------------------------------------------------------------
