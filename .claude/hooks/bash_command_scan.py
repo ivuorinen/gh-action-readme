@@ -526,8 +526,6 @@ GEN = Spec(
     long_values=longs("output-format output-dir output theme ignore-dirs config"),
     long_flags=(("--recursive", "--recursive", len("--recursive")),),
 )
-GO_BUILD_FLAGS = "C p o ldflags gcflags asmflags tags mod modfile overlay pgo exec"
-GO_BUILD_VALUES = frozenset("-" + flag for flag in GO_BUILD_FLAGS.split())
 
 
 def check_mise(args: list[str]) -> str | None:
@@ -571,17 +569,9 @@ def check_gen(args: list[str], ctx: Context) -> str | None:
 
 
 def check_go(args: list[str], ctx: Context) -> str | None:
-    if args[:1] != ["run"]:
-        return None
-    i = 1
-    while i < len(args) and args[i].startswith("-"):
-        i += 2 if args[i] in GO_BUILD_VALUES else 1
-    if i < len(args) and args[i].endswith(".go"):
-        while i < len(args) and args[i].endswith(".go"):
-            i += 1
-    else:
-        i += 1
-    return check_program(args[i:], ctx)
+    """go run ... gen ...: gen's arguments follow the first `gen`. A gen word that is
+    something else, such as a build tag, only makes this block more."""
+    return check_gen(args[args.index("gen") + 1 :], ctx) if args[:1] == ["run"] and "gen" in args else None
 
 
 # --- dispatch -------------------------------------------------------------------------
