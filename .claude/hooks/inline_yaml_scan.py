@@ -8,7 +8,8 @@ missed agent-hook invocation is still caught before a commit lands:
     the pending content on stdin via --stdin-content.
 - .pre-commit-config.yaml -- scanning staged files by path.
 
-Exit status: 0 clean, 1 violation found (message on stdout).
+Exit status: 0 clean, 1 violation found (message on stdout), 2 a hook payload
+that is not JSON (message on stderr).
 
 The heuristic looks for a Go string literal (raw backtick or double-quoted with
 escapes decoded) containing two or more YAML key lines. Nesting is NOT required:
@@ -84,11 +85,16 @@ def has_inline_yaml(source: str) -> bool:
 
 
 def read_stdin_content() -> tuple[str, str]:
-    """Parse a Claude Code hook payload from stdin into (path, pending content)."""
+    """Parse a Claude Code hook payload from stdin into (path, pending content).
+
+    A payload that is not JSON exits 2: the edit cannot be checked, so the
+    guard blocks it rather than let it through unchecked.
+    """
     try:
         payload = json.loads(sys.stdin.read() or "{}")
-    except (ValueError, TypeError):
-        return "", ""  # fail open: never block on a malformed payload
+    except (ValueError, TypeError) as err:
+        print(f"inline_yaml_scan: hook payload is not JSON ({err})", file=sys.stderr)
+        sys.exit(2)
 
     tool_input = payload.get("tool_input") or {}
     path = tool_input.get("file_path") or ""
