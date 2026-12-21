@@ -1,0 +1,242 @@
+"""Split shell text into simple commands, for bash_command_scan.py.
+
+Each simple command comes back as its argv and its redirects. The body of every
+command substitution ($(...) or backticks) outside single quotes, of every process
+substitution (<(...) or >(...)) outside quotes, and of every unquoted here-document's
+substitutions, is collected so the caller can check it as a command of its own.
+A construct this lexer cannot read raises ValueError, which the caller blocks on.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+OP_CHARS = frozenset(";&|()<>")
+SPACE = frozenset(" \t\r")
+
+
+# --- lexing -------------------------------------------------------------------
+# Not shlex: it has no command substitution or here-document, and it splits the
+# fd of `2>README.md` into a word of its own, which would read as an operand.
+
+
+@dataclass
+class Token:
+    kind: str  # "word", "op" or "nl"
+    text: str
+    quoted: bool = False
+
+    @property
+    def argument(self) -> bool:
+        """A word of an argv. An unquoted { opens a group instead, so what follows
+        it is a command of its own: the body of `function f { ...; }` or
+        `coproc name { ...; }`."""
+        return self.kind == "word" and (self.text != "{" or self.quoted)
+
+
+@dataclass
+class Lexer:
+    """Splits shell text into tokens and collects command-substitution bodies."""
+
+    text: str
+    pos: int = 0
+    tokens: list[Token] = field(default_factory=list)
+    substitutions: list[str] = field(default_factory=list)
+    heredocs: list[tuple[str, bool, bool]] = field(default_factory=list)
+
+    def run(self) -> Lexer:
+        while self.pos < len(self.text):
+            char = self.text[self.pos]
+            if char in SPACE:
+                self.pos += 1
+            elif self.text.startswith("\\\n", self.pos):  # line continuation
+                self.pos += 2
+            elif char == "\n":
+                self.newline()
+            elif char == "#":
+                self.comment()
+            elif char in OP_CHARS:
+                self.operator("")
+            else:
+                self.word()
+        return self
+
+    def newline(self) -> None:
+        self.tokens.append(Token("nl", "\n"))
+        self.pos += 1
+        for delimiter, strip_tabs, quoted in self.heredocs:
+            body = self.heredoc_body(delimiter, strip_tabs)
+            if not quoted:
+                self.substitutions += scan_substitutions(body)
+        self.heredocs = []
+
+    def heredoc_body(self, delimiter: str, strip_tabs: bool) -> str:
+        lines = []
+        while self.pos < len(self.text):
+            end = self.text.find("\n", self.pos)
+            end = len(self.text) if end < 0 else end
+            line = self.text[self.pos : end]
+            self.pos = end + 1
+            if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                break
+            lines.append(line)
+        return "\n".join(lines)
+
+    def comment(self) -> None:
+        end = self.text.find("\n", self.pos)
+        self.pos = len(self.text) if end < 0 else end
+
+    def at_process_substitution(self) -> bool:
+        return self.text.startswith(("<(", ">("), self.pos)
+
+    def operator(self, fd_prefix: str) -> None:
+        if self.at_process_substitution():  # bash runs the body and passes a /dev/fd path as the word
+            body, self.pos = capture_paren(self.text, self.pos)
+            self.substitutions.append(body)
+            self.tokens.append(Token("word", "/dev/fd/63"))
+            return
+        start = self.pos
+        while self.pos < len(self.text) and self.text[self.pos] in OP_CHARS:
+            self.pos += 1
+            if self.at_process_substitution():
+                break
+        text = fd_prefix + self.text[start : self.pos]
+        self.tokens.append(Token("op", text))
+        if text.endswith("<<") and not text.endswith("<<<"):  # <<< is a here-string
+            self.heredoc_operator()
+
+    def heredoc_operator(self) -> None:
+        strip_tabs = self.text.startswith("-", self.pos)
+        self.pos += strip_tabs
+        while self.pos < len(self.text) and self.text[self.pos] in SPACE:
+            self.pos += 1
+        delimiter = self.word()
+        if delimiter is not None:
+            self.heredocs.append((delimiter.text, strip_tabs, delimiter.quoted))
+
+    def word(self) -> Token | None:
+        chars: list[str] = []
+        quoted = False
+        while self.pos < len(self.text):
+            char = self.text[self.pos]
+            if char in SPACE or char == "\n" or char in OP_CHARS:
+                break
+            quoted |= self.word_char(char, chars)
+        text = "".join(chars)
+        redirect = self.text.startswith(("<", ">"), self.pos) and not self.at_process_substitution()
+        if text.isdigit() and not quoted and redirect:  # 2>x redirects; 2>(x) is the word 2/dev/fd/63
+            self.operator(text)
+            return None
+        token = Token("word", text, quoted)
+        self.tokens.append(token)
+        return token
+
+    def word_char(self, char: str, chars: list[str]) -> bool:
+        """Consumes one unit of a word into chars; returns whether it quoted."""
+        if char == "'":
+            end = self.text.find("'", self.pos + 1)
+            if end < 0:
+                raise ValueError("unterminated single quote")
+            chars.append(self.text[self.pos + 1 : end])
+            self.pos = end + 1
+            return True
+        if char == '"':
+            chars.append(self.double_quoted())
+            return True
+        if char == "\\":
+            chars.append(self.text[self.pos + 1 : self.pos + 2].replace("\n", ""))
+            self.pos += 2
+            return True
+        if char in "$`" and self.substitution(char):
+            return False
+        chars.append(char)
+        self.pos += 1
+        return False
+
+    def double_quoted(self) -> str:
+        chars = []
+        self.pos += 1
+        while self.pos < len(self.text):
+            char = self.text[self.pos]
+            if char == '"':
+                self.pos += 1
+                return "".join(chars)
+            if char == "\\":
+                chars.append(self.text[self.pos + 1 : self.pos + 2])
+                self.pos += 2
+            elif not (char in "$`" and self.substitution(char)):
+                chars.append(char)
+                self.pos += 1
+        raise ValueError("unterminated double quote")
+
+    def substitution(self, char: str) -> bool:
+        """Captures $(...) or `...` at pos; returns False if there is none."""
+        if char == "$" and not self.text.startswith("$(", self.pos):
+            return False
+        body, self.pos = capture_substitution(self.text, self.pos)
+        self.substitutions.append(body)
+        return True
+
+
+def capture_substitution(text: str, pos: int) -> tuple[str, int]:
+    """Returns the body of the $(...) or `...` starting at pos, and its end."""
+    return capture_backquote(text, pos) if text[pos] == "`" else capture_paren(text, pos)
+
+
+def capture_backquote(text: str, pos: int) -> tuple[str, int]:
+    end = pos + 1
+    while end < len(text) and text[end] != "`":
+        end += 2 if text[end] == "\\" else 1
+    if end >= len(text):
+        raise ValueError("unterminated backquote")
+    return text[pos + 1 : end], end + 1
+
+
+def capture_paren(text: str, pos: int) -> tuple[str, int]:
+    """Returns the body of the $(, <( or >( at pos and its end."""
+    depth, end, quote = 1, pos + 2, ""
+    while end < len(text) and depth:
+        char = text[end]
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        else:
+            depth += {"(": 1, ")": -1}.get(char, 0)
+        end += 2 if char == "\\" and quote != "'" else 1
+    if depth:
+        raise ValueError(f"unterminated {text[pos : pos + 2]}")
+    return text[pos + 2 : end - 1], end
+
+
+def scan_substitutions(text: str) -> list[str]:
+    """Bodies of every $(...) and `...` in text (an unquoted here-document)."""
+    bodies, pos = [], 0
+    while pos < len(text):
+        if text[pos] == "\\":
+            pos += 2
+        elif text[pos] == "`" or text.startswith("$(", pos):
+            body, pos = capture_substitution(text, pos)
+            bodies.append(body)
+        else:
+            pos += 1
+    return bodies
+
+
+def simple_commands(tokens: list[Token]) -> list[tuple[list[str], list[tuple[str, str]]]]:
+    """Groups tokens into simple commands: (argv, [(redirect operator, target)])."""
+    commands, words, redirects, i = [], [], [], 0
+    while i < len(tokens):
+        token = tokens[i]
+        i += 1
+        if token.argument:
+            words.append(token.text)
+        elif "<" in token.text or ">" in token.text:
+            has_target = i < len(tokens) and tokens[i].kind == "word"
+            redirects.append((token.text, tokens[i].text if has_target else ""))
+            i += has_target
+        else:
+            commands.append((words, redirects))
+            words, redirects = [], []
+    commands.append((words, redirects))
+    return [command for command in commands if command[0] or command[1]]
