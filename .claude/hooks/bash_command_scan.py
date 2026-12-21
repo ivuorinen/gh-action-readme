@@ -10,6 +10,8 @@ comments, line continuations and here-documents are understood; the text of a
 command substitution ($(...) or backticks) outside single quotes, of a process
 substitution (<(...) or >(...)) outside quotes, and of an unquoted
 here-document, is checked as a command of its own, since the shell runs it.
+A function definition or a coproc is refused: its commands run elsewhere than
+where they are written (see runs_elsewhere).
 
 Enforces:
     git-conduct.md: no --no-verify or `git commit -n`, no force-push.
@@ -31,11 +33,12 @@ import re
 import sys
 from dataclasses import dataclass, field
 
-from bash_lexer import RESERVED, Command, Lexer, simple_commands
+from bash_lexer import RESERVED, Command, Lexer, simple_commands, without_time
 
 BLOCKED_EXIT = 3
 MAX_DEPTH = 5
 TOO_DEEP = f"commands nested more than {MAX_DEPTH} deep"
+DEFERRED = "a function definition or coproc is not read; run its commands directly"
 
 NO_VERIFY = "--no-verify skips required git hooks (git-conduct.md). Fix the underlying hook failure instead."
 COMMIT_N = "git commit -n skips required git hooks (git-conduct.md). Fix the underlying hook failure instead."
@@ -115,6 +118,15 @@ def unwrap(words: list[str]) -> list[str]:
     while i < len(words) and (ASSIGNMENT.match(words[i]) or words[i] in RESERVED):
         i += 1
     return words[i:]
+
+
+def name_index(words: list[str]) -> int:
+    """Where a command's name is: after its assignments, reserved words and `time` prefixes,
+    so the `coproc` of `time ! coproc cd sub` is seen as one of the words before it."""
+    rest = unwrap(words)
+    while rest[:1] == ["time"]:
+        rest = unwrap(without_time(rest))
+    return len(words) - len(rest)
 
 
 def wrapped(name: str, args: list[str]) -> list[str] | None:
@@ -527,6 +539,19 @@ def enter_scopes(command: Command, ctx: Context, scopes: list[Scope]) -> None:
         raise ValueError("a case inside ( ... ) is not read; run it outside the subshell")
 
 
+def runs_elsewhere(command: Command, previous: Command | None) -> bool:
+    """Whether command begins a function definition or a coproc. A function's body runs
+    where the function is called, and a coproc in a subshell of its own, so after
+    `f() { cd sub; }` or `coproc cd sub` bash is still where it was, while reading the cd
+    in place would check the paths after it in sub. A body can be any compound command,
+    as in `f() if ...; fi`, and where one ends is not read, so neither is followed. The
+    ( ) of `a=()` follows an assignment, and assigns an empty array instead."""
+    start = name_index(command.words)
+    array = any(word.endswith("=") for word in (previous.words[-1:] if previous else []))
+    named = command.words[start : start + 1] == ["function"]
+    return named or "coproc" in command.words[:start] or (command.before.startswith("()") and not array)
+
+
 def check_bodies(bodies: list[tuple[int, str]], ctx: Context, depth: int) -> str | None:
     """Checks each substitution body as a command line of its own, run from ctx's directory."""
     for _, body in bodies:
@@ -541,8 +566,11 @@ def check_text(text: str, ctx: Context, depth: int = 0) -> str | None:
         raise ValueError(TOO_DEEP)
     lexer = Lexer(text).run()
     bodies = sorted(lexer.substitutions, key=lambda sub: sub[0])
+    commands = simple_commands(lexer.tokens)
+    if any(map(runs_elsewhere, commands, [None, *commands])):
+        raise ValueError(DEFERRED)
     done, scopes, visited = 0, [], {ctx.cwd}
-    for command in simple_commands(lexer.tokens):
+    for command in commands:
         enter_scopes(command, ctx, scopes)
         # Bash opens the redirects of `} > f`, `fi > f` or `done > f` before the body runs,
         # in the directory the compound command began in. That is one this line has been

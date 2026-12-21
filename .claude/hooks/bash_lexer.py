@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from typing import TypeVar
 
+Name = TypeVar("Name")  # a word's text; None for a word that cannot be a reserved word
 OP_CHARS = frozenset(";&|()<>")
 # `case WORD in`, and the `esac` that closes it, as words of a captured body. WORD can
 # be quoted, with spaces in it: "a b", 'a b' or $'a b'. Each part of WORD starts with a
@@ -59,14 +61,14 @@ class Token:
 
 def command_position(words: list[Token]) -> bool:
     """Whether a word after these is where a command's name goes: after reserved words
-    only, including any number of bash's `time` prefixes, or after the name in
-    `function f {` or `coproc name {`. Only a literal word is reserved."""
+    only, including any number of bash's `time` prefixes. Only a literal word is reserved.
+    The { of `function f {` or `coproc name {` is not told apart, since the scanner refuses
+    a function definition and a coproc whatever follows them."""
     names = [word.text if word.literal else None for word in words]
-    rest = without_time([name for name in names if name not in RESERVED])
-    return not rest or (len(rest) == 2 and rest[0] == "function") or (len(rest) == 1 and "coproc" in names)
+    return not without_time([name for name in names if name not in RESERVED])
 
 
-def without_time(names: list[str | None]) -> list[str | None]:
+def without_time(names: list[Name]) -> list[Name]:
     """names after the `time` prefixes they start with."""
     while names[:1] == ["time"]:
         names = names[len(next(prefix for prefix in TIME_PREFIXES if names[: len(prefix)] == prefix)) :]
