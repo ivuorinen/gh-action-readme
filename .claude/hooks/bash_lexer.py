@@ -13,8 +13,9 @@ import re
 from dataclasses import dataclass, field
 
 OP_CHARS = frozenset(";&|()<>")
-# `case WORD in`, and the `esac` that closes it, as words of a captured body.
-CASE_START = re.compile(r"(?:^|[\s;&|(])case\s+\S+\s+in(?:\s|$)")
+# `case WORD in`, and the `esac` that closes it, as words of a captured body. WORD can
+# be quoted, with spaces in it: "a b", 'a b' or $'a b'.
+CASE_START = re.compile(r"(?:^|[\s;&|(])case\s+(?:\"[^\"]*\"|'[^']*'|\$'(?:\\.|[^'\\])*'|\\.|[^\s\"'])+\s+in(?:\s|$)")
 ESAC = re.compile(r"(?:^|[\s;&|])esac(?:[\s;&|)]|$)")
 SPACE = frozenset(" \t\r")
 # Words that can come before a command's name in the same simple command.
