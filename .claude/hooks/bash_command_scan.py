@@ -25,6 +25,7 @@ other status is a failure, which the guard also turns into a block.
 from __future__ import annotations
 
 import bisect
+import itertools
 import json
 import os
 import re
@@ -475,28 +476,48 @@ def check_argv(words: list[str], ctx: Context, depth: int) -> str | None:
     return handler(args, ctx, depth) if handler else None
 
 
+PIPED_IN = re.compile(r"(?<!\|)\|&?\n*$")  # operators ending in | or |&, not ||: piped into what follows
+LEAVES = re.compile(r"\|(?!\|)|&(?!&)")  # an operator after a command: | out of it, or & to background it
+Scope = tuple[str, str, bool]  # (the ( or { that opened it, the directory then, whether it runs apart)
+
+
 def check_command(command: Command, ctx: Context, depth: int) -> str | None:
-    """A command in a pipeline or in the background runs in a subshell, so a cd in it
-    does not move the commands after it."""
+    """A command that a pipe touches, or that runs in the background, runs in a subshell
+    of its own, so a cd in it does not move the commands after it."""
     cwd = ctx.cwd
     if any(">" in op and ctx.writes_readme(target) for op, target in command.redirects):
         return README
     reason = check_argv(command.words, ctx, depth)
-    if "|" in (command.before + command.after).replace("||", "") or "&" in command.after.replace("&&", ""):
+    if PIPED_IN.search(command.before) or LEAVES.match(command.after):
         ctx.cwd = cwd
     return reason
 
 
-def enter_subshells(command: Command, ctx: Context, scopes: list[str]) -> None:
-    """Each ( before a command opens a subshell, and each ) closes one: a cd inside it
-    lasts until then, and the directory returns to where the subshell began. A case
-    inside one is refused, since its pattern's ) would read as the subshell's end."""
-    for char in command.before:
-        if char == "(":
-            scopes.append(ctx.cwd)
-        elif char == ")" and scopes:
-            ctx.cwd = scopes.pop()
-    if scopes and unwrap(command.words)[:1] == ["case"]:
+def close_scope(opener: str, ctx: Context, scopes: list[Scope], leaves: bool = False) -> None:
+    """Closes the innermost scope opener began, and any left open inside it. The directory
+    returns to where it began if it ran apart, or if it is piped out or backgrounded."""
+    if all(char != opener for char, _, _ in scopes):
+        return
+    char, cwd, apart = scopes.pop()
+    while char != opener:
+        char, cwd, apart = scopes.pop()
+    if apart or leaves:
+        ctx.cwd = cwd
+
+
+def enter_scopes(command: Command, ctx: Context, scopes: list[Scope]) -> None:
+    """Each ( before a command opens a subshell and each ) closes one. Each { opens a
+    group, which is a subshell too when piped into, and each } a command starts with
+    closes one: a cd inside lasts until then. A case inside ( ... ) is refused, since
+    its pattern's ) would read as the subshell's end."""
+    for i, char in enumerate(command.before):
+        if char in "({":
+            scopes.append((char, ctx.cwd, char == "(" or bool(PIPED_IN.search(command.before[:i]))))
+        elif char == ")":
+            close_scope("(", ctx, scopes)
+    for _ in itertools.takewhile("}".__eq__, command.words):
+        close_scope("{", ctx, scopes, bool(LEAVES.match(command.after)))
+    if any(char == "(" for char, _, _ in scopes) and unwrap(command.words)[:1] == ["case"]:
         raise ValueError("a case inside ( ... ) is not read; run it outside the subshell")
 
 
@@ -516,7 +537,7 @@ def check_text(text: str, ctx: Context, depth: int = 0) -> str | None:
     bodies = sorted(lexer.substitutions, key=lambda sub: sub[0])
     done, scopes = 0, []
     for command in simple_commands(lexer.tokens):
-        enter_subshells(command, ctx, scopes)
+        enter_scopes(command, ctx, scopes)
         # A command's substitutions run just before it, in the directory it runs in,
         # so they are checked before a cd in it, or in an earlier command, moves ctx.
         due = bisect.bisect_right(bodies, command.end, key=lambda sub: sub[0])
