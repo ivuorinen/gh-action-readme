@@ -247,10 +247,22 @@ def scan_substitutions(text: str) -> list[str]:
     return bodies
 
 
-def simple_commands(tokens: list[Token]) -> list[tuple[list[str], list[tuple[str, str]], int]]:
-    """Groups tokens into simple commands: (argv, [(redirect operator, target)], index
-    of the token that ends the command)."""
-    commands, words, redirects, i = [], [], [], 0
+@dataclass
+class Command:
+    """A simple command: its argv, its [(redirect operator, target)], the index of the
+    token that ends it, and the operators before it (since the previous command) and
+    after it, which say whether it runs in a subshell."""
+
+    words: list[str]
+    redirects: list[tuple[str, str]]
+    end: int
+    before: str
+    after: str = ""
+
+
+def simple_commands(tokens: list[Token]) -> list[Command]:
+    """Groups tokens into simple commands, leaving out empty ones."""
+    commands, words, redirects, before, i = [], [], [], "", 0
     while i < len(tokens):
         token = tokens[i]
         i += 1
@@ -261,7 +273,9 @@ def simple_commands(tokens: list[Token]) -> list[tuple[list[str], list[tuple[str
             redirects.append((token.text, tokens[i].text if has_target else ""))
             i += has_target
         else:
-            commands.append((words, redirects, i - 1))
+            if words or redirects:
+                commands.append(Command(words, redirects, i - 1, before, token.text))
+                before = ""
+            before += token.text
             words, redirects = [], []
-    commands.append((words, redirects, len(tokens)))
-    return [command for command in commands if command[0] or command[1]]
+    return commands + [Command(words, redirects, len(tokens), before)] * bool(words or redirects)

@@ -31,7 +31,7 @@ import re
 import sys
 from dataclasses import dataclass, field
 
-from bash_lexer import RESERVED, Lexer, simple_commands
+from bash_lexer import RESERVED, Command, Lexer, simple_commands
 
 BLOCKED_EXIT = 3
 MAX_DEPTH = 5
@@ -475,10 +475,29 @@ def check_argv(words: list[str], ctx: Context, depth: int) -> str | None:
     return handler(args, ctx, depth) if handler else None
 
 
-def check_command(words: list[str], redirects: list[tuple[str, str]], ctx: Context, depth: int) -> str | None:
-    if any(">" in op and ctx.writes_readme(target) for op, target in redirects):
+def check_command(command: Command, ctx: Context, depth: int) -> str | None:
+    """A command in a pipeline or in the background runs in a subshell, so a cd in it
+    does not move the commands after it."""
+    cwd = ctx.cwd
+    if any(">" in op and ctx.writes_readme(target) for op, target in command.redirects):
         return README
-    return check_argv(words, ctx, depth)
+    reason = check_argv(command.words, ctx, depth)
+    if "|" in (command.before + command.after).replace("||", "") or "&" in command.after.replace("&&", ""):
+        ctx.cwd = cwd
+    return reason
+
+
+def enter_subshells(command: Command, ctx: Context, scopes: list[str]) -> None:
+    """Each ( before a command opens a subshell, and each ) closes one: a cd inside it
+    lasts until then, and the directory returns to where the subshell began. A case
+    inside one is refused, since its pattern's ) would read as the subshell's end."""
+    for char in command.before:
+        if char == "(":
+            scopes.append(ctx.cwd)
+        elif char == ")" and scopes:
+            ctx.cwd = scopes.pop()
+    if scopes and unwrap(command.words)[:1] == ["case"]:
+        raise ValueError("a case inside ( ... ) is not read; run it outside the subshell")
 
 
 def check_bodies(bodies: list[tuple[int, str]], ctx: Context, depth: int) -> str | None:
@@ -495,12 +514,13 @@ def check_text(text: str, ctx: Context, depth: int = 0) -> str | None:
         raise ValueError(TOO_DEEP)
     lexer = Lexer(text).run()
     bodies = sorted(lexer.substitutions, key=lambda sub: sub[0])
-    done = 0
-    for words, redirects, end in simple_commands(lexer.tokens):
+    done, scopes = 0, []
+    for command in simple_commands(lexer.tokens):
+        enter_subshells(command, ctx, scopes)
         # A command's substitutions run just before it, in the directory it runs in,
         # so they are checked before a cd in it, or in an earlier command, moves ctx.
-        due = bisect.bisect_right(bodies, end, key=lambda sub: sub[0])
-        reason = check_bodies(bodies[done:due], ctx, depth) or check_command(words, redirects, ctx, depth)
+        due = bisect.bisect_right(bodies, command.end, key=lambda sub: sub[0])
+        reason = check_bodies(bodies[done:due], ctx, depth) or check_command(command, ctx, depth)
         if reason:
             return reason
         done = due
