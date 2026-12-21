@@ -102,8 +102,6 @@ RESERVED = frozenset({"}", "!", "if", "then", "else", "elif", "do", "while", "un
 WRAPPERS = frozenset("time command builtin exec nohup env sudo doas nice timeout stdbuf xargs".split())
 SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
 GNU_PREFIXED = frozenset({"cp", "mv", "ln", "install", "tee", "truncate", "rm", "unlink", "shred", "dd", "sed"})
-# The option name before a value attached to it: --split-string=..., -S...
-OPTION_PREFIX = re.compile(r"^(--[\w-]+=|-[A-Za-z])")
 
 
 def command_name(word: str) -> str:
@@ -164,6 +162,17 @@ def parse_args(args: list[str], spec: Spec) -> tuple[set[str], list[str], dict[s
         else:
             operands.append(arg)
     return flags, operands, values
+
+
+def leading_options(args: list[str], spec: Spec) -> dict[str, str]:
+    """{option: value} for the options before the first operand, where getopt stops
+    reading options: the later ones belong to the command being run."""
+    values: dict[str, str] = {}
+    i = 0
+    while i < len(args) and args[i].startswith("-") and args[i] != "--":
+        parse = parse_long if args[i].startswith("--") else parse_short
+        i += 1 + parse(args[i], args[i + 1 :], spec, set(), values)
+    return values
 
 
 def parse_long(arg: str, rest: list[str], spec: Spec, flags: set[str], values: dict[str, str]) -> int:
@@ -397,25 +406,44 @@ HANDLERS = {
 HANDLERS |= dict.fromkeys(SHELLS, check_shell)
 CHECKED = frozenset({*HANDLERS, *COPY_SPECS, *OPERAND_WRITERS, *WRAPPERS})
 
+# The options that take a value, from `env --help` and `mise exec --help`.
+ENV = Spec(short_values="uCSa", long_values=longs("unset chdir split-string argv0"))
+MISE_EXEC = Spec(
+    short_values="cjCE",
+    long_values=longs(
+        "command jobs cd env secrets allow-env allow-net allow-connect-port allow-read allow-write allow-unix"
+    ),
+)
 
-def check_wrapped(args: list[str], ctx: Context, depth: int) -> str | None:
+
+def command_lines(name: str, args: list[str]) -> list[str]:
+    """The option values a wrapper runs as command lines: env -S/--split-string, and
+    mise exec -c/--command, whose options run up to `--` around its tool arguments."""
+    if name == "env":
+        values, keys = leading_options(args, ENV), ("-S", "--split-string")
+    elif name == "mise":
+        values, keys = parse_args(args, MISE_EXEC)[2], ("-c", "--command")
+    else:
+        return []
+    return [values[key] for key in keys if key in values]
+
+
+def check_wrapped(wrapper: str, args: list[str], ctx: Context, depth: int) -> str | None:
     """A wrapper's options are not parsed, so none can hide its command: every word
-    naming a checked command is checked as the start of one, and a word holding a
-    space (bash -c '...', env -S '...', mise exec -c '...') as a command line."""
+    naming a checked command is checked as the start of one. Other words are data,
+    except the value of an option that holds a command line (see command_lines)."""
     if depth >= MAX_DEPTH:
         raise ValueError(TOO_DEEP)
-    for i, word in enumerate(args):
-        name = command_name(word)
-        if re.search(r"\s", word):
-            reason = check_text(OPTION_PREFIX.sub("", word), Context(ctx.cwd, ctx.root), depth + 1)
-        elif name in CHECKED:
-            reason = check_argv(args[i:], Context(ctx.cwd, ctx.root), depth + 1)
-            if wrapped(name, args[i + 1 :]) is not None:  # that check covered every later word
-                return reason
-        else:
-            continue
+    for line in command_lines(wrapper, args):
+        reason = check_text(line, Context(ctx.cwd, ctx.root), depth + 1)
         if reason:
             return reason
+    for i, word in enumerate(args):
+        name = command_name(word)
+        if name in CHECKED:
+            reason = check_argv(args[i:], Context(ctx.cwd, ctx.root), depth + 1)
+            if reason or wrapped(name, args[i + 1 :]) is not None:  # a wrapper's check covered every later word
+                return reason
     return None
 
 
@@ -426,7 +454,7 @@ def check_argv(words: list[str], ctx: Context, depth: int) -> str | None:
     name, args = command_name(argv[0]), argv[1:]
     inner = wrapped(name, args)
     if inner is not None:
-        return check_wrapped(inner, ctx, depth)
+        return check_wrapped(name, inner, ctx, depth)
     if name in COPY_SPECS:
         return README if any(map(ctx.writes_readme, copy_targets(name, args, ctx))) else None
     if name in OPERAND_WRITERS:
