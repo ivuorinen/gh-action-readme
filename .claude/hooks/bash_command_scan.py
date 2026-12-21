@@ -25,7 +25,6 @@ other status is a failure, which the guard also turns into a block.
 from __future__ import annotations
 
 import bisect
-import itertools
 import json
 import os
 import re
@@ -507,15 +506,15 @@ def close_scope(opener: str, ctx: Context, scopes: list[Scope], leaves: bool = F
 
 def enter_scopes(command: Command, ctx: Context, scopes: list[Scope]) -> None:
     """Each ( before a command opens a subshell and each ) closes one. Each { opens a
-    group, which is a subshell too when piped into, and each } a command starts with
-    closes one: a cd inside lasts until then. A case inside ( ... ) is refused, since
-    its pattern's ) would read as the subshell's end."""
+    group, which is a subshell too when piped into, and each literal } a command starts
+    with closes one: a cd inside lasts until then. A case inside ( ... ) is refused,
+    since its pattern's ) would read as the subshell's end."""
     for i, char in enumerate(command.before):
         if char in "({":
             scopes.append((char, ctx.cwd, char == "(" or bool(PIPED_IN.search(command.before[:i]))))
         elif char == ")":
             close_scope("(", ctx, scopes)
-    for _ in itertools.takewhile("}".__eq__, command.words):
+    for _ in range(command.closes):
         close_scope("{", ctx, scopes, bool(LEAVES.match(command.after)))
     if any(char == "(" for char, _, _ in scopes) and unwrap(command.words)[:1] == ["case"]:
         raise ValueError("a case inside ( ... ) is not read; run it outside the subshell")

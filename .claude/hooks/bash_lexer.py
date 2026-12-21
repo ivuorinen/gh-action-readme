@@ -34,24 +34,37 @@ class Token:
     kind: str  # "word", "op" or "nl"
     text: str
     quoted: bool = False
+    expanded: bool = False  # holds a command substitution, as $(true)} does
 
-    def is_argument(self, words: list[str]) -> bool:
+    @property
+    def literal(self) -> bool:
+        """Whether bash can read this word as a reserved word: "}", \\} and $(true)} are
+        commands named }, not the end of a group."""
+        return not (self.quoted or self.expanded)
+
+    def is_argument(self, words: list[Token]) -> bool:
         """Whether this token is a word of its command's argv, after the words so far.
-        An unquoted { in command position opens a group instead, so what follows it
+        A literal { in command position opens a group instead, so what follows it
         is a command of its own; anywhere else, as in `git commit -m {`, it is an argument."""
         if self.kind != "word":
             return False
-        return self.text != "{" or self.quoted or not command_position(words)
+        return self.text != "{" or not self.literal or not command_position(words)
 
 
-def command_position(words: list[str]) -> bool:
+def command_position(words: list[Token]) -> bool:
     """Whether a word after these is where a command's name goes: after reserved words
     only, including any number of bash's `time` prefixes, or after the name in
-    `function f {` or `coproc name {`."""
-    rest = [word for word in words if word not in RESERVED]
-    while rest[:1] == ["time"]:
-        rest = rest[len(next(prefix for prefix in TIME_PREFIXES if rest[: len(prefix)] == prefix)) :]
-    return not rest or (len(rest) == 2 and rest[0] == "function") or (len(rest) == 1 and "coproc" in words)
+    `function f {` or `coproc name {`. Only a literal word is reserved."""
+    names = [word.text if word.literal else None for word in words]
+    rest = without_time([name for name in names if name not in RESERVED])
+    return not rest or (len(rest) == 2 and rest[0] == "function") or (len(rest) == 1 and "coproc" in names)
+
+
+def without_time(names: list[str | None]) -> list[str | None]:
+    """names after the `time` prefixes they start with."""
+    while names[:1] == ["time"]:
+        names = names[len(next(prefix for prefix in TIME_PREFIXES if names[: len(prefix)] == prefix)) :]
+    return names
 
 
 @dataclass
@@ -138,7 +151,7 @@ class Lexer:
 
     def word(self) -> Token | None:
         chars: list[str] = []
-        quoted = False
+        quoted, substitutions = False, len(self.substitutions)
         while self.pos < len(self.text):
             char = self.text[self.pos]
             if char in SPACE or char == "\n" or char in OP_CHARS:
@@ -149,7 +162,7 @@ class Lexer:
         if text.isdigit() and not quoted and redirect:  # 2>x redirects; 2>(x) is the word 2/dev/fd/63
             self.operator(text)
             return None
-        token = Token("word", text, quoted)
+        token = Token("word", text, quoted, len(self.substitutions) > substitutions)
         self.tokens.append(token)
         return token
 
@@ -256,14 +269,23 @@ def scan_substitutions(text: str) -> list[str]:
 @dataclass
 class Command:
     """A simple command: its argv, its [(redirect operator, target)], the index of the
-    token that ends it, and the operators before it (since the previous command) and
-    after it, which say whether it runs in a subshell."""
+    token that ends it, the operators before it (since the previous command) and
+    after it, which say whether it runs in a subshell, and how many groups it closes:
+    the literal } words its argv starts with."""
 
     words: list[str]
     redirects: list[tuple[str, str]]
     end: int
     before: str
     after: str = ""
+    closes: int = 0
+
+    @classmethod
+    def of(
+        cls, words: list[Token], redirects: list[tuple[str, str]], end: int, before: str, after: str = ""
+    ) -> Command:
+        closes = next((n for n, word in enumerate(words) if word.text != "}" or not word.literal), len(words))
+        return cls([word.text for word in words], redirects, end, before, after, closes)
 
 
 def simple_commands(tokens: list[Token]) -> list[Command]:
@@ -273,15 +295,15 @@ def simple_commands(tokens: list[Token]) -> list[Command]:
         token = tokens[i]
         i += 1
         if token.is_argument(words):
-            words.append(token.text)
+            words.append(token)
         elif "<" in token.text or ">" in token.text:
             has_target = i < len(tokens) and tokens[i].kind == "word"
             redirects.append((token.text, tokens[i].text if has_target else ""))
             i += has_target
         else:
             if words or redirects:
-                commands.append(Command(words, redirects, i - 1, before, token.text))
+                commands.append(Command.of(words, redirects, i - 1, before, token.text))
                 before = ""
             before += token.text
             words, redirects = [], []
-    return commands + [Command(words, redirects, len(tokens), before)] * bool(words or redirects)
+    return commands + [Command.of(words, redirects, len(tokens), before)] * bool(words or redirects)
