@@ -59,6 +59,10 @@ it pins. `mise.lock` records each tool's download URL and checksum for every sup
 in `mise.toml` and the `toolchain` line in `go.mod`; on its branches, `.github/workflows/renovate-artifacts.yml` runs
 `mise lock` and pushes the regenerated lockfile, which needs the `FIXIMUS_TOKEN` repository secret.
 
+`mise lock` records install settings exported in your shell (for example `MISE_PYTHON_PRECOMPILED_ARCH`) as options on
+the tool's lock entry. CI does not set them, so it finds no matching entry and fails with "not in the lockfile". Unset
+such variables before running `mise lock`.
+
 ## 🏗️ Architecture
 
 ### Core Components
