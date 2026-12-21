@@ -102,9 +102,13 @@ repos:
         language: system
         types: [yaml]
         files: ^\.github/workflows/
-      # Commit messages: rules in committed.toml.
+      # Commit messages: rules in committed.toml. A commit that concludes a merge
+      # or a revert (MERGE_HEAD or REVERT_HEAD set) is skipped: its message is
+      # git's own, which committed allows for merges (merge_commit) but cannot
+      # tell apart from the message text alone.
       - id: committed
         name: committed
-        entry: mise exec -- committed --fixup --wip --commit-file
+        entry: >-
+          bash -c 'git rev-parse -q --verify MERGE_HEAD >/dev/null || git rev-parse -q --verify REVERT_HEAD >/dev/null || exec mise exec -- committed --fixup --wip --commit-file "$1"' committed
         language: system
         stages: [commit-msg]
