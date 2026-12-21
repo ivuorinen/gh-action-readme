@@ -34,6 +34,16 @@ repos:
         args: [--fix=auto]
       - id: pretty-format-json
         args: [--autofix, --no-sort-keys]
+      # A lower-case subject, which committed cannot require (subject_capitalized
+      # = false only turns its check off). Rejects "type(scope): " followed by a
+      # capital and a lower-case letter ("Add thing") or by a subject with no
+      # lower-case letter ("ADD THING"), as commitlint's subject-case rule did;
+      # a later "README" or "CI" passes. git's own Merge and Revert messages
+      # have no "type: " prefix, so they never match.
+      - id: deny-pattern
+        name: lower-case commit subject (docs/COMMIT_MESSAGES.md)
+        stages: [commit-msg]
+        args: [--multiline, '\A[a-z]+(\([^)\n]*\))?!?: ([A-Z][a-z]|[^a-z\n]*[A-Z][^a-z\n]*$)']
 
   - repo: local
     hooks:
