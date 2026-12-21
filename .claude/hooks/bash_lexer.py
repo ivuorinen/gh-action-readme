@@ -44,8 +44,11 @@ class Token:
 
 def command_position(words: list[str]) -> bool:
     """Whether a word after these is where a command's name goes: after reserved words
-    only, or after the name in `function f {` or `coproc name {`."""
+    only, including bash's `time` or `time -p` prefix, or after the name in
+    `function f {` or `coproc name {`."""
     rest = [word for word in words if word not in RESERVED]
+    if rest[:1] == ["time"]:
+        rest = rest[2:] if rest[1:2] == ["-p"] else rest[1:]
     return not rest or (len(rest) == 2 and rest[0] == "function") or (len(rest) == 1 and "coproc" in words)
 
 
