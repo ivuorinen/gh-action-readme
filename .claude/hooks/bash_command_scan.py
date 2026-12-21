@@ -98,9 +98,9 @@ def repo_root(cwd: str) -> str | None:
 # --- argv normalisation ---------------------------------------------------------
 
 RESERVED = frozenset({"}", "!", "if", "then", "else", "elif", "do", "while", "until", "coproc"})
-# Commands that run a command taken from their arguments (a shell's from -c); see check_wrapped.
+# Commands that run a command taken from their arguments; see check_wrapped.
 WRAPPERS = frozenset("time command builtin exec nohup env sudo doas nice timeout stdbuf xargs".split())
-WRAPPERS |= {"bash", "sh", "zsh", "dash", "ksh"}
+SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
 GNU_PREFIXED = frozenset({"cp", "mv", "ln", "install", "tee", "truncate", "rm", "unlink", "shred", "dd", "sed"})
 # The option name before a value attached to it: --split-string=..., -S...
 OPTION_PREFIX = re.compile(r"^(--[\w-]+=|-[A-Za-z])")
@@ -351,6 +351,15 @@ def check_go(args: list[str], ctx: Context) -> str | None:
 # --- dispatch -------------------------------------------------------------------------
 
 
+def check_shell(args: list[str], ctx: Context, depth: int) -> str | None:
+    """bash -c 'STRING': STRING is a command line whatever it holds, even `>README.md`."""
+    i, has_c = 0, False
+    while i < len(args) and args[i].startswith(("-", "+")):
+        has_c |= not args[i].startswith("--") and "c" in args[i][1:]
+        i += 2 if args[i] in ("-o", "-O", "+o", "+O") else 1
+    return check_text(args[i], Context(ctx.cwd, ctx.root), depth + 1) if has_c and i < len(args) else None
+
+
 def check_find(args: list[str], ctx: Context, depth: int) -> str | None:
     """find ... -exec CMD ... ; runs CMD."""
     for i, arg in enumerate(args):
@@ -380,6 +389,7 @@ HANDLERS = {
     "find": check_find,
     "eval": lambda args, ctx, depth: check_text(" ".join(args), Context(ctx.cwd, ctx.root), depth + 1),
 }
+HANDLERS |= dict.fromkeys(SHELLS, check_shell)
 CHECKED = frozenset({*HANDLERS, *COPY_SPECS, *OPERAND_WRITERS, *WRAPPERS})
 
 
