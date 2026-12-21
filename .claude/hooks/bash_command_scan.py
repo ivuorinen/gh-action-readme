@@ -600,7 +600,7 @@ def main() -> int:
     cwd = payload.get("cwd") or os.getcwd()
     try:
         reason = check_text(command, Context(os.path.realpath(cwd), repo_root(cwd)))
-    except ValueError as err:
+    except (ValueError, RecursionError) as err:  # each $( ) is lexed by a lexer of its own, so deep nesting recurses
         reason = f"the command could not be checked ({err}); simplify or fix its quoting."
     if reason:
         print(f"BLOCKED: {reason}")

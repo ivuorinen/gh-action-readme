@@ -76,9 +76,11 @@ class Lexer:
     tokens: list[Token] = field(default_factory=list)
     substitutions: list[tuple[int, str]] = field(default_factory=list)  # (token index, body)
     heredocs: list[tuple[str, bool, bool, int]] = field(default_factory=list)  # ..., index of its <<
+    closing: bool = False  # reads the body of a $(, <( or >(, and stops after the ) that ends it
+    depth: int = 0  # the ( operators read so far, less the ); below 0 once closing's ) is read
 
     def run(self) -> Lexer:
-        while self.pos < len(self.text):
+        while self.pos < len(self.text) and not (self.closing and self.depth < 0):
             char = self.text[self.pos]
             if char in SPACE:
                 self.pos += 1
@@ -130,8 +132,9 @@ class Lexer:
             return
         start = self.pos
         while self.pos < len(self.text) and self.text[self.pos] in OP_CHARS:
+            self.depth += {"(": 1, ")": -1}.get(self.text[self.pos], 0)
             self.pos += 1
-            if self.at_process_substitution():
+            if self.at_process_substitution() or (self.closing and self.depth < 0):
                 break
         text = fd_prefix + self.text[start : self.pos]
         self.tokens.append(Token("op", text))
@@ -231,30 +234,18 @@ def capture_backquote(text: str, pos: int) -> tuple[str, int]:
 
 
 def capture_paren(text: str, pos: int) -> tuple[str, int]:
-    """Returns the body of the $(, <( or >( at pos and its end."""
-    depth, end, quote = 1, pos + 2, ""
-    while end < len(text) and depth:
-        char = text[end]
-        if quote:
-            quote = "" if char == quote else quote
-        elif char in "'\"":
-            quote = char
-        else:
-            depth += {"(": 1, ")": -1}.get(char, 0)
-        end += 2 if char == "\\" and quote != "'" else 1
-    if depth:
-        raise ValueError(f"unterminated {text[pos : pos + 2]}")
-    return refuse_case(text[pos + 2 : end - 1], text[pos : pos + 2]), end
-
-
-def refuse_case(body: str, opener: str) -> str:
-    """Returns body, unless it holds a case. A case pattern's ) would read as the end of
-    the substitution, and the rest of the case would go unchecked. Only the lexer tells
-    a case from its look-alikes: `ca\\<newline>se` is one, and an `esac` in a comment, a
-    quote or a pattern (`x | esac)`) closes none, so no case is let through."""
-    if any(command.opens_case for command in simple_commands(Lexer(body).run().tokens)):
+    """Returns the body of the $(, <( or >( at pos and its end. A lexer of its own finds
+    the ) that ends it, so a ) in a quote, a comment or a here-document does not, as in
+    bash. A body that holds a case is refused: a case pattern's ) would read as the end,
+    and the rest of the case would go unchecked. Only the lexer tells a case from its
+    look-alikes: `ca\\<newline>se` is one, and an `esac` in a comment, a quote or a
+    pattern (`x | esac)`) closes none, so no case is let through."""
+    opener, body = text[pos : pos + 2], Lexer(text, pos + 2, closing=True).run()
+    if body.depth >= 0:
+        raise ValueError(f"unterminated {opener}")
+    if any(command.opens_case for command in simple_commands(body.tokens)):
         raise ValueError(f"a case inside {opener} ... ) is not read; run it outside the substitution")
-    return body
+    return text[pos + 2 : body.pos - 1], body.pos
 
 
 def scan_substitutions(text: str) -> list[str]:
