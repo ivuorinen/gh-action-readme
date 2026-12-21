@@ -100,12 +100,13 @@ if ! mise exec -- golangci-lint run; then
   exit 1
 fi
 
-# Validate the last 10 commit messages against committed.toml, the same
-# rules the commit-msg hook applies
+# Check the last 10 commit messages against committed.toml, the same rules the
+# commit-msg hook applies. Warns only, as the commitlint step it replaces did:
+# those commits are already on main (Renovate's squash subjects can exceed the
+# limit) and cannot be reworded without a force-push.
 log_info "Validating commit messages..."
 if ! mise exec -- committed HEAD~10..HEAD; then
-  log_error "Some of the last 10 commit messages don't follow the conventional commit format (see committed.toml)"
-  exit 1
+  log_warning "Some of the last 10 commit messages don't follow the conventional commit format (see committed.toml)"
 fi
 
 # Build and test GoReleaser config
