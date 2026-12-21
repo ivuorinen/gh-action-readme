@@ -6,15 +6,18 @@
         "hooks": [
           {
             "type": "command",
-            "command": ".claude/hooks/pre-sensitive-file-guard.sh"
+            "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/pre-sensitive-file-guard.sh",
+            "onFailure": "block"
           },
           {
             "type": "command",
-            "command": ".claude/hooks/pre-readme-guard.sh"
+            "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/pre-readme-guard.sh",
+            "onFailure": "block"
           },
           {
             "type": "command",
-            "command": ".claude/hooks/pre-test-inline-yaml-guard.sh"
+            "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/pre-test-inline-yaml-guard.sh",
+            "onFailure": "block"
           }
         ]
       },
@@ -23,11 +26,13 @@
         "hooks": [
           {
             "type": "command",
-            "command": ".claude/hooks/pre-bash-dangerous-guard.sh"
+            "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/pre-bash-dangerous-guard.sh",
+            "onFailure": "block"
           },
           {
             "type": "command",
-            "command": ".claude/hooks/pre-bash-context-mode-guard.sh"
+            "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/pre-bash-context-mode-guard.sh",
+            "onFailure": "block"
           }
         ]
       }
@@ -38,11 +43,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": ".claude/hooks/post-go-lint.sh"
+            "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/post-go-lint.sh"
           },
           {
             "type": "command",
-            "command": ".claude/hooks/post-yaml-format.sh"
+            "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/post-yaml-format.sh"
           }
         ]
       }

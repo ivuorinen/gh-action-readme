@@ -1,14 +1,14 @@
 ---
 name: security-scan
-description: Run all project security scans (make security) and summarize findings by tool and severity
+description: Run all project security scans (mise run security) and summarize findings by tool and severity
 ---
 
-Run `make security` from the project root. This executes:
+Run `mise run security` from the project root. This executes the tasks in `.mise/tasks/`:
 
-- `govulncheck ./...` — Go vulnerability database check
+- `osv-scanner scan source -r .` — dependency vulnerability check (OSV, including the Go vulnerability database)
 - `gosec ./...` — Go static security analysis
 - `trivy fs . --severity HIGH,CRITICAL` — filesystem vulnerability scan
-- `gitleaks detect --source . --verbose` — secrets detection
+- `gitleaks git --verbose` — secrets detection across the git history
 
 For each tool, summarize:
 

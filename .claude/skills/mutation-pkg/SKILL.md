@@ -1,14 +1,15 @@
 ---
 name: mutation-pkg
-description: Run gremlins mutation testing on a specified Go package, following the same pattern as make test-mutation
+description: Run gremlins mutation testing on a specified Go package, following the same pattern as mise run test-mutation
 ---
 
 The user provides a package path argument (e.g. `./internal/wizard`).
 
-Run the mutation test using the exact Makefile pattern:
+Run the mutation test using the exact `.mise/tasks/test-mutation` pattern, with the gremlins version pinned in
+`mise.toml`:
 
 ```bash
-go run github.com/go-gremlins/gremlins/cmd/gremlins@v0.6.0 unleash --timeout-coefficient 10 --workers 1 <package>
+mise exec -- gremlins unleash --timeout-coefficient 10 --workers 1 <package>
 ```
 
 Scale `--timeout-coefficient` for larger packages:
