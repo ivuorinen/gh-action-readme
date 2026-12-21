@@ -289,6 +289,11 @@ class Context:
         if path != "-":
             self.cwd = self.resolve(path)
 
+    def writes_readme(self, path: str) -> bool:
+        """Whether writing path writes a README.md: cp, tee and > follow a symlink to one.
+        rm, mv and ln replace the link instead, so for them this errs toward blocking."""
+        return is_readme(path) or is_readme(self.resolve(path))
+
     def is_root_readme(self, path: str) -> bool:
         resolved = self.resolve(path)
         return self.root is not None and is_readme(resolved) and os.path.dirname(resolved) == self.root
@@ -594,14 +599,14 @@ def check_find(args: list[str], ctx: Context, depth: int) -> str | None:
     return None
 
 
-def check_dd(args: list[str]) -> str | None:
-    return README if any(arg.startswith("of=") and is_readme(arg[3:]) for arg in args) else None
+def check_dd(args: list[str], ctx: Context) -> str | None:
+    return README if any(arg.startswith("of=") and ctx.writes_readme(arg[3:]) for arg in args) else None
 
 
 # name -> check(args, ctx, depth). cd only moves ctx, against which later paths resolve.
 HANDLERS = {
     "cd": lambda args, ctx, _depth: ctx.chdir(args[0] if args else "~"),
-    "dd": lambda args, _ctx, _depth: check_dd(args),
+    "dd": lambda args, ctx, _depth: check_dd(args, ctx),
     "git": lambda args, _ctx, _depth: check_git(args),
     "sed": lambda args, _ctx, _depth: check_sed(args),
     "perl": lambda args, _ctx, _depth: check_perl(args),
@@ -644,9 +649,9 @@ def check_argv(words: list[str], ctx: Context, depth: int) -> str | None:
     if inner is not None:
         return check_wrapped(inner, ctx, depth)
     if name in COPY_SPECS:
-        return README if any(map(is_readme, copy_targets(name, args, ctx))) else None
+        return README if any(map(ctx.writes_readme, copy_targets(name, args, ctx))) else None
     if name in OPERAND_WRITERS:
-        return README if any(map(is_readme, parse_args(args, OPERAND_WRITERS[name])[1])) else None
+        return README if any(map(ctx.writes_readme, parse_args(args, OPERAND_WRITERS[name])[1])) else None
     handler = HANDLERS.get(name)
     return handler(args, ctx, depth) if handler else None
 
@@ -656,7 +661,7 @@ def check_text(text: str, ctx: Context, depth: int = 0) -> str | None:
         raise ValueError(TOO_DEEP)
     lexer = Lexer(text).run()
     for words, redirects in simple_commands(lexer.tokens):
-        if any(">" in op and is_readme(target) for op, target in redirects):
+        if any(">" in op and ctx.writes_readme(target) for op, target in redirects):
             return README
         reason = check_argv(words, ctx, depth)
         if reason:
