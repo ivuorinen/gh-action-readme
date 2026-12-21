@@ -14,8 +14,12 @@ from dataclasses import dataclass, field
 
 OP_CHARS = frozenset(";&|()<>")
 # `case WORD in`, and the `esac` that closes it, as words of a captured body. WORD can
-# be quoted, with spaces in it: "a b", 'a b' or $'a b'.
-CASE_START = re.compile(r"(?:^|[\s;&|(])case\s+(?:\"[^\"]*\"|'[^']*'|\$'(?:\\.|[^'\\])*'|\\.|[^\s\"'])+\s+in(?:\s|$)")
+# be quoted, with spaces in it: "a b", 'a b' or $'a b'. Each part of WORD starts with a
+# character no other part starts with, so a WORD that is not followed by `in` fails in
+# linear time; overlapping parts backtrack exponentially on a run of \ or of $'x'.
+CASE_START = re.compile(
+    r"(?:^|[\s;&|(])case\s+(?:\"[^\"]*\"|'[^']*'|\$'(?:\\.|[^'\\])*'|\$(?!')|\\.|[^\s\"'\\$])+\s+in(?:\s|$)"
+)
 ESAC = re.compile(r"(?:^|[\s;&|])esac(?:[\s;&|)]|$)")
 SPACE = frozenset(" \t\r")
 # Words that can come before a command's name in the same simple command.
