@@ -26,7 +26,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import sys
 from dataclasses import dataclass, field
 
@@ -45,6 +44,8 @@ ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 
 # --- lexing -------------------------------------------------------------------
+# Not shlex: it has no command substitution or here-document, and it splits the
+# fd of `2>README.md` into a word of its own, which would read as an operand.
 
 
 @dataclass
@@ -189,13 +190,19 @@ class Lexer:
 
 def capture_substitution(text: str, pos: int) -> tuple[str, int]:
     """Returns the body of the $(...) or `...` starting at pos, and its end."""
-    if text[pos] == "`":
-        end = pos + 1
-        while end < len(text) and text[end] != "`":
-            end += 2 if text[end] == "\\" else 1
-        if end >= len(text):
-            raise ValueError("unterminated backquote")
-        return text[pos + 1 : end], end + 1
+    return capture_backquote(text, pos) if text[pos] == "`" else capture_paren(text, pos)
+
+
+def capture_backquote(text: str, pos: int) -> tuple[str, int]:
+    end = pos + 1
+    while end < len(text) and text[end] != "`":
+        end += 2 if text[end] == "\\" else 1
+    if end >= len(text):
+        raise ValueError("unterminated backquote")
+    return text[pos + 1 : end], end + 1
+
+
+def capture_paren(text: str, pos: int) -> tuple[str, int]:
     depth, end, quote = 1, pos + 2, ""
     while end < len(text) and depth:
         char = text[end]
@@ -279,34 +286,22 @@ def is_readme(path: str) -> bool:
 
 
 def repo_root(cwd: str) -> str | None:
-    try:
-        proc = subprocess.run(
-            ["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=10
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    root = proc.stdout.strip() if proc.returncode == 0 else os.environ.get("CLAUDE_PROJECT_DIR", "")
-    return os.path.realpath(root) if root else None
+    """The nearest directory holding .git (a worktree's is a file), else CLAUDE_PROJECT_DIR."""
+    path = os.path.realpath(cwd)
+    while not os.path.exists(os.path.join(path, ".git")):
+        if os.path.dirname(path) == path:
+            root = os.environ.get("CLAUDE_PROJECT_DIR", "")
+            return os.path.realpath(root) if root else None
+        path = os.path.dirname(path)
+    return path
 
 
 # --- argv normalisation ---------------------------------------------------------
 
 RESERVED = frozenset({"{", "}", "!", "if", "then", "else", "elif", "do", "while", "until"})
 # Wrapper commands and the short options of theirs that take a separate value.
-WRAPPERS = {
-    "time": "",
-    "command": "",
-    "builtin": "",
-    "exec": "a",
-    "nohup": "",
-    "env": "uCS",
-    "sudo": "ugCDhprtT",
-    "doas": "uC",
-    "nice": "n",
-    "timeout": "sk",
-    "stdbuf": "ioe",
-    "xargs": "IdnPELsa",
-}
+WRAPPERS = {"time": "", "command": "", "builtin": "", "exec": "a", "nohup": "", "env": "uCS", "sudo": "ugCDhprtT"}
+WRAPPERS |= {"doas": "uC", "nice": "n", "timeout": "sk", "stdbuf": "ioe", "xargs": "IdnPELsa"}
 GNU_PREFIXED = frozenset({"cp", "mv", "ln", "install", "tee", "truncate", "rm", "unlink", "shred", "dd", "sed"})
 
 
@@ -356,6 +351,11 @@ class Spec:
     short_attached: str = ""  # letters whose optional value can only be attached
     long_values: frozenset[str] = frozenset()
     long_flags: tuple[tuple[str, str, int], ...] = ()  # (full name, flag, shortest prefix)
+
+
+def longs(names: str) -> frozenset[str]:
+    """The long options named, space-separated and without their leading --."""
+    return frozenset("--" + name for name in names.split())
 
 
 def parse_args(args: list[str], spec: Spec) -> tuple[set[str], list[str], dict[str, str]]:
@@ -415,34 +415,16 @@ COMMIT = Spec(
     short_flags={"n": "n", "s": "signoff"},
     short_values="mFCct",
     short_attached="Su",
-    long_values=frozenset(
-        {
-            "--message",
-            "--file",
-            "--author",
-            "--date",
-            "--template",
-            "--reuse-message",
-            "--reedit-message",
-            "--fixup",
-            "--squash",
-            "--cleanup",
-            "--trailer",
-            "--pathspec-from-file",
-        }
-    ),
+    long_values=longs("message file author date template reuse-message reedit-message fixup squash cleanup trailer")
+    | longs("pathspec-from-file"),
     long_flags=(NO_VERIFY_FLAG, ("--signoff", "signoff", len("--si"))),
 )
+FORCE_FLAGS = tuple((name, "force", len("--for")) for name in ("--force", "--force-with-lease", "--force-if-includes"))
 PUSH = Spec(
     short_flags={"f": "force"},
     short_values="o",
-    long_values=frozenset({"--repo", "--receive-pack", "--exec", "--push-option"}),
-    long_flags=(
-        NO_VERIFY_FLAG,
-        ("--force", "force", len("--for")),
-        ("--force-with-lease", "force", len("--for")),
-        ("--force-if-includes", "force", len("--for")),
-    ),
+    long_values=longs("repo receive-pack exec push-option"),
+    long_flags=(NO_VERIFY_FLAG, *FORCE_FLAGS),
 )
 GIT_README_WRITERS = frozenset({"checkout", "restore", "rm", "mv"})
 
@@ -457,43 +439,39 @@ def git_subcommand(args: list[str]) -> tuple[str | None, list[str]]:
 def check_git(args: list[str]) -> str | None:
     sub, rest = git_subcommand(args)
     if sub == "commit":
-        flags = parse_args(rest, COMMIT)[0]
-        reasons = {"no-verify": NO_VERIFY, "n": COMMIT_N, "signoff": SIGNOFF}
-        return next((reason for flag, reason in reasons.items() if flag in flags), None)
+        return check_commit(rest)
     if sub == "push":
-        flags, operands, _ = parse_args(rest, PUSH)
-        if "no-verify" in flags:
-            return NO_VERIFY
-        return FORCE_PUSH if "force" in flags or any(op.startswith("+") for op in operands) else None
-    if sub in GIT_README_WRITERS:
-        return README if any(is_readme(op) for op in parse_args(rest, Spec())[1]) else None
-    return None
+        return check_push(rest)
+    return README if sub in GIT_README_WRITERS and any(map(is_readme, parse_args(rest, Spec())[1])) else None
+
+
+def check_commit(args: list[str]) -> str | None:
+    flags = parse_args(args, COMMIT)[0]
+    reasons = {"no-verify": NO_VERIFY, "n": COMMIT_N, "signoff": SIGNOFF}
+    return next((reason for flag, reason in reasons.items() if flag in flags), None)
+
+
+def check_push(args: list[str]) -> str | None:
+    flags, operands, _ = parse_args(args, PUSH)
+    if "no-verify" in flags:
+        return NO_VERIFY
+    return FORCE_PUSH if "force" in flags or any(op.startswith("+") for op in operands) else None
 
 
 # --- commands that write files ----------------------------------------------------
 
-COPY_SPECS = {
-    "cp": Spec(short_values="St", long_values=frozenset({"--suffix", "--target-directory"})),
-    "mv": Spec(short_values="St", long_values=frozenset({"--suffix", "--target-directory"})),
-    "ln": Spec(short_values="St", long_values=frozenset({"--suffix", "--target-directory"})),
-    "install": Spec(
-        short_values="gmoSt",
-        long_values=frozenset({"--group", "--mode", "--owner", "--suffix", "--target-directory", "--strip-program"}),
-    ),
-}
+COPY = Spec(short_values="St", long_values=longs("suffix target-directory"))
+INSTALL = Spec(short_values="gmoSt", long_values=longs("group mode owner suffix target-directory strip-program"))
+COPY_SPECS = {"cp": COPY, "mv": COPY, "ln": COPY, "install": INSTALL}
 # Every operand of these is written or removed.
-OPERAND_WRITERS = {
-    "tee": Spec(),
-    "truncate": Spec(short_values="sr", long_values=frozenset({"--size", "--reference"})),
-    "rm": Spec(),
-    "unlink": Spec(),
-    "shred": Spec(short_values="ns", long_values=frozenset({"--iterations", "--size"})),
-}
+OPERAND_WRITERS = {"tee": Spec(), "rm": Spec(), "unlink": Spec()}
+OPERAND_WRITERS |= {"truncate": Spec(short_values="sr", long_values=longs("size reference"))}
+OPERAND_WRITERS |= {"shred": Spec(short_values="ns", long_values=longs("iterations size"))}
 # -i takes the rest of its word as a backup suffix (-i.bak), so it ends a cluster.
 SED = Spec(
     short_values="efl",
     short_attached="i",
-    long_values=frozenset({"--expression", "--file", "--line-length"}),
+    long_values=longs("expression file line-length"),
     long_flags=(("--in-place", "in-place", len("--in")),),
 )
 PERL = Spec(short_values="eEIMm", short_attached="i0l")
@@ -528,16 +506,15 @@ def check_perl(args: list[str]) -> str | None:
 
 # --- mise and the generator ---------------------------------------------------------
 
-MISE_GLOBAL = Spec(short_values="CEj", long_values=frozenset({"--cd", "--env", "--jobs"}))
+MISE_GLOBAL = Spec(short_values="CEj", long_values=longs("cd env jobs"))
 GEN = Spec(
     short_flags={"r": "--recursive", "v": "", "q": ""},
     short_values="fot",
-    long_values=frozenset({"--output-format", "--output-dir", "--output", "--theme", "--ignore-dirs", "--config"}),
+    long_values=longs("output-format output-dir output theme ignore-dirs config"),
     long_flags=(("--recursive", "--recursive", len("--recursive")),),
 )
-GO_BUILD_VALUES = frozenset(
-    {"-C", "-p", "-o", "-ldflags", "-gcflags", "-asmflags", "-tags", "-mod", "-modfile", "-overlay", "-pgo", "-exec"}
-)
+GO_BUILD_FLAGS = "C p o ldflags gcflags asmflags tags mod modfile overlay pgo exec"
+GO_BUILD_VALUES = frozenset("-" + flag for flag in GO_BUILD_FLAGS.split())
 
 
 def check_mise(args: list[str]) -> str | None:
@@ -558,20 +535,26 @@ def check_program(args: list[str], ctx: Context) -> str | None:
     return check_gen(args[args.index("gen") + 1 :], ctx)
 
 
+def gen_filename(values: dict[str, str]) -> str:
+    """The file gen writes: --output, else README.md for the md format, else not a README."""
+    output_format = values.get("-f", values.get("--output-format", "md"))
+    return values.get("--output") or ("README.md" if output_format == "md" else "")
+
+
 def check_gen(args: list[str], ctx: Context) -> str | None:
     flags, operands, values = parse_args(args, GEN)
-    output_format = values.get("-f", values.get("--output-format", "md"))
-    filename = values.get("--output") or ("README.md" if output_format == "md" else "")
+    filename = gen_filename(values)
     if not is_readme(filename):
         return None
+    output_dir = values.get("-o", values.get("--output-dir", "."))
+    if output_dir not in ("", "."):  # every README lands in output_dir
+        return README if ctx.is_root_readme(os.path.join(ctx.resolve(output_dir), filename)) else None
     target = ctx.resolve(operands[0] if operands else ".")
     action_dir = os.path.dirname(target) if os.path.isfile(target) else target
-    output_dir = values.get("-o", values.get("--output-dir", "."))
-    base = action_dir if output_dir in ("", ".") else ctx.resolve(output_dir)
-    if ctx.is_root_readme(os.path.join(base, filename)):
+    if ctx.is_root_readme(os.path.join(action_dir, filename)):
         return README
-    recursive_into_root = "--recursive" in flags and output_dir in ("", ".") and ctx.holds_root(action_dir)
-    return README if recursive_into_root else None
+    # With -r, a README goes next to every action under action_dir.
+    return README if "--recursive" in flags and ctx.holds_root(action_dir) else None
 
 
 def check_go(args: list[str], ctx: Context) -> str | None:
@@ -614,43 +597,42 @@ def check_find(args: list[str], ctx: Context, depth: int) -> str | None:
     return None
 
 
+def check_dd(args: list[str]) -> str | None:
+    return README if any(arg.startswith("of=") and is_readme(arg[3:]) for arg in args) else None
+
+
+# name -> check(args, ctx, depth). cd only moves ctx, against which later paths resolve.
+HANDLERS = {
+    "cd": lambda args, ctx, _depth: ctx.chdir(args[0] if args else "~"),
+    "dd": lambda args, _ctx, _depth: check_dd(args),
+    "git": lambda args, _ctx, _depth: check_git(args),
+    "sed": lambda args, _ctx, _depth: check_sed(args),
+    "perl": lambda args, _ctx, _depth: check_perl(args),
+    "mise": lambda args, _ctx, _depth: check_mise(args),
+    "go": lambda args, ctx, _depth: check_go(args, ctx),
+    "gh-action-readme": lambda args, ctx, _depth: check_program(args, ctx),
+    "find": check_find,
+    "eval": lambda args, ctx, depth: check_text(" ".join(args), Context(ctx.cwd, ctx.root), depth + 1),
+}
+HANDLERS |= dict.fromkeys(SHELLS, check_shell)
+
+
 def check_argv(words: list[str], ctx: Context, depth: int) -> str | None:
     argv = unwrap(words)
     if not argv:
         return None
     name, args = command_name(argv[0]), argv[1:]
-    if name == "cd":
-        ctx.chdir(args[0] if args else "~")
-        return None
     if name in COPY_SPECS:
         return README if any(map(is_readme, copy_targets(name, args, ctx))) else None
     if name in OPERAND_WRITERS:
         return README if any(map(is_readme, parse_args(args, OPERAND_WRITERS[name])[1])) else None
-    if name == "dd":
-        return README if any(a.startswith("of=") and is_readme(a[3:]) for a in args) else None
-    return check_other(name, args, ctx, depth)
-
-
-def check_other(name: str, args: list[str], ctx: Context, depth: int) -> str | None:
-    handlers = {
-        "git": lambda: check_git(args),
-        "sed": lambda: check_sed(args),
-        "perl": lambda: check_perl(args),
-        "mise": lambda: check_mise(args),
-        "go": lambda: check_go(args, ctx),
-        "gh-action-readme": lambda: check_program(args, ctx),
-        "find": lambda: check_find(args, ctx, depth),
-        "eval": lambda: check_text(" ".join(args), Context(ctx.cwd, ctx.root), depth + 1),
-    }
-    if name in SHELLS:
-        return check_shell(args, ctx, depth)
-    handler = handlers.get(name)
-    return handler() if handler else None
+    handler = HANDLERS.get(name)
+    return handler(args, ctx, depth) if handler else None
 
 
 def check_text(text: str, ctx: Context, depth: int = 0) -> str | None:
-    if depth > MAX_DEPTH:
-        return None
+    if depth > MAX_DEPTH:  # fail closed rather than leave a nested command unchecked
+        raise ValueError(f"commands nested more than {MAX_DEPTH} deep")
     lexer = Lexer(text).run()
     for words, redirects in simple_commands(lexer.tokens):
         if any(">" in op and is_readme(target) for op, target in redirects):
@@ -674,7 +656,7 @@ def main() -> int:
     try:
         reason = check_text(command, Context(os.path.realpath(cwd), repo_root(cwd)))
     except ValueError as err:
-        reason = f"the command could not be parsed ({err}); fix its quoting."
+        reason = f"the command could not be checked ({err}); simplify or fix its quoting."
     if reason:
         print(f"BLOCKED: {reason}")
         return BLOCKED_EXIT
