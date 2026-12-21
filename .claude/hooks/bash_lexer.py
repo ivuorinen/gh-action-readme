@@ -9,20 +9,11 @@ A construct this lexer cannot read raises ValueError, which the caller blocks on
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from typing import TypeVar
 
 Name = TypeVar("Name")  # a word's text; None for a word that cannot be a reserved word
 OP_CHARS = frozenset(";&|()<>")
-# `case WORD in`, and the `esac` that closes it, as words of a captured body. WORD can
-# be quoted, with spaces in it: "a b", 'a b' or $'a b'. Each part of WORD starts with a
-# character no other part starts with, so a WORD that is not followed by `in` fails in
-# linear time; overlapping parts backtrack exponentially on a run of \ or of $'x'.
-CASE_START = re.compile(
-    r"(?:^|[\s;&|(])case\s+(?:\"[^\"]*\"|'[^']*'|\$'(?:\\.|[^'\\])*'|\$(?!')|\\.|[^\s\"'\\$])+\s+in(?:\s|$)"
-)
-ESAC = re.compile(r"(?:^|[\s;&|])esac(?:[\s;&|)]|$)")
 SPACE = frozenset(" \t\r")
 # Words that can come before a command's name in the same simple command.
 RESERVED = frozenset({"}", "!", "if", "then", "else", "elif", "do", "while", "until", "coproc"})
@@ -253,14 +244,16 @@ def capture_paren(text: str, pos: int) -> tuple[str, int]:
         end += 2 if char == "\\" and quote != "'" else 1
     if depth:
         raise ValueError(f"unterminated {text[pos : pos + 2]}")
-    return refuse_open_case(text[pos + 2 : end - 1], text[pos : pos + 2]), end
+    return refuse_case(text[pos + 2 : end - 1], text[pos : pos + 2]), end
 
 
-def refuse_open_case(body: str, opener: str) -> str:
-    """Returns body, unless a case pattern's ) closed it early: then it opens a case it
-    never closes, and the rest of that case would go unchecked."""
-    if CASE_START.search(body) and not ESAC.search(body):
-        raise ValueError(f"a case pattern's ) ends {opener}; write the pattern as (pattern)")
+def refuse_case(body: str, opener: str) -> str:
+    """Returns body, unless it holds a case. A case pattern's ) would read as the end of
+    the substitution, and the rest of the case would go unchecked. Only the lexer tells
+    a case from its look-alikes: `ca\\<newline>se` is one, and an `esac` in a comment, a
+    quote or a pattern (`x | esac)`) closes none, so no case is let through."""
+    if any(command.opens_case for command in simple_commands(Lexer(body).run().tokens)):
+        raise ValueError(f"a case inside {opener} ... ) is not read; run it outside the substitution")
     return body
 
 
@@ -282,8 +275,8 @@ def scan_substitutions(text: str) -> list[str]:
 class Command:
     """A simple command: its argv, its [(redirect operator, target)], the index of the
     token that ends it, the operators before it (since the previous command) and
-    after it, which say whether it runs in a subshell, and the compound commands it ends:
-    the literal CLOSERS its argv starts with."""
+    after it, which say whether it runs in a subshell, the compound commands it ends:
+    the literal CLOSERS its argv starts with, and whether its name is a literal case."""
 
     words: list[str]
     redirects: list[tuple[str, str]]
@@ -291,13 +284,17 @@ class Command:
     before: str
     after: str = ""
     closers: list[str] = field(default_factory=list)
+    opens_case: bool = False
 
     @classmethod
     def of(
         cls, words: list[Token], redirects: list[tuple[str, str]], end: int, before: str, after: str = ""
     ) -> Command:
         ends = next((n for n, word in enumerate(words) if word.text not in CLOSERS or not word.literal), len(words))
-        return cls([word.text for word in words], redirects, end, before, after, [word.text for word in words[:ends]])
+        # A word is the command's name where command_position holds before it; only "case" pays for the check.
+        case = any(word.text == "case" and word.literal and command_position(words[:n]) for n, word in enumerate(words))
+        closers = [word.text for word in words[:ends]]
+        return cls([word.text for word in words], redirects, end, before, after, closers, case)
 
 
 def simple_commands(tokens: list[Token]) -> list[Command]:

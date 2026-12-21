@@ -531,7 +531,8 @@ def enter_scopes(command: Command, ctx: Context, scopes: list[Scope]) -> None:
     """Each ( before a command opens a subshell and each ) closes one. Each { opens a
     group, which is a subshell too when piped into, and each literal } a command starts
     with closes one: a cd inside lasts until then. A case inside ( ... ) is refused,
-    since its pattern's ) would read as the subshell's end."""
+    since its pattern's ) would read as the subshell's end; the lexer's opens_case also
+    sees the case of `(time case ...`."""
     for i, char in enumerate(command.before):
         if char in "({":
             scopes.append((char, ctx.cwd, char == "(" or bool(PIPED_IN.search(command.before[:i]))))
@@ -539,7 +540,7 @@ def enter_scopes(command: Command, ctx: Context, scopes: list[Scope]) -> None:
             close_scope("(", ctx, scopes)
     for _ in range(command.closers.count("}")):
         close_scope("{", ctx, scopes, bool(LEAVES.match(command.after)))
-    if any(char == "(" for char, _, _ in scopes) and unwrap(command.words)[:1] == ["case"]:
+    if any(char == "(" for char, _, _ in scopes) and command.opens_case:
         raise ValueError("a case inside ( ... ) is not read; run it outside the subshell")
 
 
