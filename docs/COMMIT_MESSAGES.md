@@ -88,8 +88,9 @@ Commit messages are validated by [committed](https://github.com/crate-ci/committ
   checked
 
 committed cannot require a lower-case subject, so a second commit-msg hook does: prek's built-in `deny-pattern` in
-`.pre-commit-config.yaml` rejects `feat: Add thing` and `feat: ADD THING`, while `docs: README updates` passes. The
-release script and `committed main..HEAD` below do not check this rule.
+`.pre-commit-config.yaml` rejects `feat: Add thing`, `feat: A new flag` and `feat: ADD THING`, while a subject that
+starts with an acronym, such as `docs: README updates` or `feat: X11 support`, passes. The release script and
+`committed main..HEAD` below do not check this rule.
 
 ## Setup
 
