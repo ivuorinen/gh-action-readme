@@ -1,10 +1,12 @@
 ---
 # yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
 name: Renovate artifacts
-# mise.lock goes stale on Renovate's branches when a PR bumps go.mod's
-# `toolchain` line, which is where mise reads the Go version. Renovate's gomod
-# manager does not touch mise.lock, and CI installs with `--locked`, so every
-# job would fail on a Go version the lockfile does not list.
+# mise.lock goes stale on Renovate's branches whenever a PR changes a tool
+# version: a bump in mise.toml, or in go.mod's `toolchain` line, which is where
+# mise reads the Go version. Neither Renovate's mise manager nor its gomod
+# manager touches mise.lock (a local dry run lists mise.toml with no
+# lockFiles), and CI installs with `--locked`, so every job would fail on a
+# version the lockfile does not list.
 # Renovate's own mechanism for this, postUpgradeTasks, does not run here: the
 # Mend-hosted app only executes commands Mend has allowlisted. This regenerates
 # the lockfile on Renovate's branches instead.
