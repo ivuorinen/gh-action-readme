@@ -366,12 +366,15 @@ def check_go(args: list[str], ctx: Context) -> str | None:
 # --- dispatch -------------------------------------------------------------------------
 
 
+SHELL_VALUES = frozenset({"-o", "-O", "+o", "+O", "--rcfile", "--init-file"})
+
+
 def check_shell(args: list[str], ctx: Context, depth: int) -> str | None:
     """bash -c 'STRING': STRING is a command line whatever it holds, even `>README.md`."""
     i, has_c = 0, False
     while i < len(args) and args[i].startswith(("-", "+")):
         has_c |= not args[i].startswith("--") and "c" in args[i][1:]
-        i += 2 if args[i] in ("-o", "-O", "+o", "+O") else 1
+        i += 2 if args[i] in SHELL_VALUES else 1
     return check_text(args[i], Context(ctx.cwd, ctx.root), depth + 1) if has_c and i < len(args) else None
 
 
