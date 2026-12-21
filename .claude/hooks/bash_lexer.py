@@ -175,7 +175,8 @@ class Lexer:
         return token
 
     def word_char(self, char: str, chars: list[str]) -> bool:
-        """Consumes one unit of a word into chars; returns whether it quoted."""
+        """Consumes one unit of a word into chars; returns whether it quoted. A line
+        continuation is removed and quotes nothing, so `}\\<newline>;` still ends a group."""
         if char == "'":
             end = self.text.find("'", self.pos + 1)
             if end < 0:
@@ -187,9 +188,10 @@ class Lexer:
             chars.append(self.double_quoted())
             return True
         if char == "\\":
-            chars.append(self.text[self.pos + 1 : self.pos + 2].replace("\n", ""))
+            escaped = self.text[self.pos + 1 : self.pos + 2]
+            chars.append(escaped.replace("\n", ""))
             self.pos += 2
-            return True
+            return escaped != "\n"
         if char in "$`" and self.substitution(char):
             return False
         chars.append(char)
@@ -197,6 +199,8 @@ class Lexer:
         return False
 
     def double_quoted(self) -> str:
+        """The text of the "..." at pos. A line continuation is removed here too, so
+        "READ\\<newline>ME.md" is README.md."""
         chars = []
         self.pos += 1
         while self.pos < len(self.text):
@@ -205,7 +209,7 @@ class Lexer:
                 self.pos += 1
                 return "".join(chars)
             if char == "\\":
-                chars.append(self.text[self.pos + 1 : self.pos + 2])
+                chars.append(self.text[self.pos + 1 : self.pos + 2].replace("\n", ""))
                 self.pos += 2
             elif not (char in "$`" and self.substitution(char)):
                 chars.append(char)
