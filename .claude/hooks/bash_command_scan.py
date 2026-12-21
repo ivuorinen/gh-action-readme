@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 
 BLOCKED_EXIT = 3
 MAX_DEPTH = 5
+TOO_DEEP = f"commands nested more than {MAX_DEPTH} deep"
 
 NO_VERIFY = "--no-verify skips required git hooks (git-conduct.md). Fix the underlying hook failure instead."
 COMMIT_N = "git commit -n skips required git hooks (git-conduct.md). Fix the underlying hook failure instead."
@@ -318,10 +319,12 @@ def repo_root(cwd: str) -> str | None:
 # --- argv normalisation ---------------------------------------------------------
 
 RESERVED = frozenset({"}", "!", "if", "then", "else", "elif", "do", "while", "until", "coproc"})
-# Wrapper commands and the short options of theirs that take a separate value.
-WRAPPERS = {"time": "", "command": "", "builtin": "", "exec": "a", "nohup": "", "env": "uCS", "sudo": "ugCDhprtT"}
-WRAPPERS |= {"doas": "uC", "nice": "n", "timeout": "sk", "stdbuf": "ioe", "xargs": "IdnPELsa"}
+# Commands that run a command taken from their arguments (a shell's from -c); see check_wrapped.
+WRAPPERS = frozenset("time command builtin exec nohup env sudo doas nice timeout stdbuf xargs".split())
+WRAPPERS |= {"bash", "sh", "zsh", "dash", "ksh"}
 GNU_PREFIXED = frozenset({"cp", "mv", "ln", "install", "tee", "truncate", "rm", "unlink", "shred", "dd", "sed"})
+# The option name before a value attached to it: --split-string=..., -S...
+OPTION_PREFIX = re.compile(r"^(--[\w-]+=|-[A-Za-z])")
 
 
 def command_name(word: str) -> str:
@@ -329,33 +332,19 @@ def command_name(word: str) -> str:
     return name[1:] if name.startswith("g") and name[1:] in GNU_PREFIXED else name
 
 
-def skip_options(args: list[str], value_letters: str) -> list[str]:
-    i = 0
-    while i < len(args) and args[i].startswith("-") and args[i] != "-":
-        arg = args[i]
-        i += 1
-        if arg == "--":
-            break
-        if not arg.startswith("--") and arg[-1] in value_letters and i < len(args):
-            i += 1
-    return args[i:]
-
-
 def unwrap(words: list[str]) -> list[str]:
-    """Strips assignments, reserved words and wrappers down to the real argv."""
-    argv = list(words)
-    while argv:
-        name = command_name(argv[0])
-        if ASSIGNMENT.match(argv[0]) or argv[0] in RESERVED:
-            argv = argv[1:]
-        elif name == "mise" and argv[1:2] in (["exec"], ["x"]):
-            argv = argv[argv.index("--") + 1 :] if "--" in argv else []
-        elif name in WRAPPERS:
-            argv = skip_options(argv[1:], WRAPPERS[name])
-            argv = argv[1:] if name == "timeout" else argv
-        else:
-            return argv
-    return argv
+    """Strips the leading assignments and reserved words."""
+    i = 0
+    while i < len(words) and (ASSIGNMENT.match(words[i]) or words[i] in RESERVED):
+        i += 1
+    return words[i:]
+
+
+def wrapped(name: str, args: list[str]) -> list[str] | None:
+    """The arguments a wrapper or `mise exec` takes its command from; None for any other command."""
+    if name == "mise" and args[:1] in (["exec"], ["x"]):
+        return args[1:]
+    return args if name in WRAPPERS else None
 
 
 # --- option parsing -------------------------------------------------------------
@@ -592,17 +581,6 @@ def check_go(args: list[str], ctx: Context) -> str | None:
 
 # --- dispatch -------------------------------------------------------------------------
 
-SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
-
-
-def check_shell(args: list[str], ctx: Context, depth: int) -> str | None:
-    """bash -c 'STRING': STRING is a command of its own."""
-    i, has_c = 0, False
-    while i < len(args) and args[i].startswith("-"):
-        has_c |= not args[i].startswith("--") and "c" in args[i][1:]
-        i += 2 if args[i] in ("-o", "-O", "+o", "+O") else 1
-    return check_text(args[i], Context(ctx.cwd, ctx.root), depth + 1) if has_c and i < len(args) else None
-
 
 def check_find(args: list[str], ctx: Context, depth: int) -> str | None:
     """find ... -exec CMD ... ; runs CMD."""
@@ -633,7 +611,28 @@ HANDLERS = {
     "find": check_find,
     "eval": lambda args, ctx, depth: check_text(" ".join(args), Context(ctx.cwd, ctx.root), depth + 1),
 }
-HANDLERS |= dict.fromkeys(SHELLS, check_shell)
+CHECKED = frozenset({*HANDLERS, *COPY_SPECS, *OPERAND_WRITERS, *WRAPPERS})
+
+
+def check_wrapped(args: list[str], ctx: Context, depth: int) -> str | None:
+    """A wrapper's options are not parsed, so none can hide its command: every word
+    naming a checked command is checked as the start of one, and a word holding a
+    space (bash -c '...', env -S '...', mise exec -c '...') as a command line."""
+    if depth >= MAX_DEPTH:
+        raise ValueError(TOO_DEEP)
+    for i, word in enumerate(args):
+        name = command_name(word)
+        if re.search(r"\s", word):
+            reason = check_text(OPTION_PREFIX.sub("", word), Context(ctx.cwd, ctx.root), depth + 1)
+        elif name in CHECKED:
+            reason = check_argv(args[i:], Context(ctx.cwd, ctx.root), depth + 1)
+            if wrapped(name, args[i + 1 :]) is not None:  # that check covered every later word
+                return reason
+        else:
+            continue
+        if reason:
+            return reason
+    return None
 
 
 def check_argv(words: list[str], ctx: Context, depth: int) -> str | None:
@@ -641,6 +640,9 @@ def check_argv(words: list[str], ctx: Context, depth: int) -> str | None:
     if not argv:
         return None
     name, args = command_name(argv[0]), argv[1:]
+    inner = wrapped(name, args)
+    if inner is not None:
+        return check_wrapped(inner, ctx, depth)
     if name in COPY_SPECS:
         return README if any(map(is_readme, copy_targets(name, args, ctx))) else None
     if name in OPERAND_WRITERS:
@@ -651,7 +653,7 @@ def check_argv(words: list[str], ctx: Context, depth: int) -> str | None:
 
 def check_text(text: str, ctx: Context, depth: int = 0) -> str | None:
     if depth > MAX_DEPTH:  # fail closed rather than leave a nested command unchecked
-        raise ValueError(f"commands nested more than {MAX_DEPTH} deep")
+        raise ValueError(TOO_DEEP)
     lexer = Lexer(text).run()
     for words, redirects in simple_commands(lexer.tokens):
         if any(">" in op and is_readme(target) for op, target in redirects):
