@@ -50,9 +50,9 @@ This project enforces quality standards aligned with [SonarCloud "Sonar way"](ht
 **Local Development Checks:**
 
 ```bash
-make lint                 # Run all linters (gosec, dupl, gocyclo, etc.)
-make test-coverage-check  # Verify coverage threshold
-make security             # Security scans (gosec, trivy, gitleaks)
+mise run lint            # Run all linters and formatters (golangci-lint with gosec, dupl, gocyclo, etc.)
+mise run coverage-check  # Verify coverage threshold
+mise run security        # Security scans (osv-scanner, gosec, trivy, gitleaks)
 ```
 
 Local linting enforces additional standards including cyclomatic complexity ≤ 10 and line length ≤ 120 characters.
@@ -202,10 +202,11 @@ gh-action-readme gen --theme custom
 ## 🏗️ Development
 
 ```bash
-# Build and test
-go build .
-go test ./...
-golangci-lint run
+# Install the tools pinned in mise.toml, then build, test and lint
+mise install
+mise run build
+mise run test
+mise run lint
 ```
 
 Maintains enterprise-grade code quality with 0 linting violations and 80%+ test coverage.
@@ -214,10 +215,10 @@ Maintains enterprise-grade code quality with 0 linting violations and 80%+ test 
 
 ## 🔒 Security
 
-Comprehensive security scanning with govulncheck, Trivy, gitleaks, and CodeQL.
+Comprehensive security scanning with osv-scanner, gosec, Trivy, gitleaks, and CodeQL.
 
 ```bash
-make security  # Run all security scans
+mise run security  # Run all security scans
 ```
 
 📖 **[Security Policy →](docs/security.md)**

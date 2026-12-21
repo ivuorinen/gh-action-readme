@@ -19,12 +19,13 @@ cd gh-action-readme
 # Create feature branch
 git checkout -b feature/my-awesome-feature
 
-# Install development tools
-make devtools
+# Install development tools (pinned in mise.toml)
+mise trust
+mise install
 
 # Make your changes and test
-make test
-make lint
+mise run test
+mise run lint
 
 # Commit and push
 git add .
@@ -36,24 +37,26 @@ git push origin feature/my-awesome-feature
 
 ### Prerequisites
 
-- **Go 1.26.4+** (required — matches the `go` directive in `go.mod`)
-- **golangci-lint** (for code quality)
-- **pre-commit** (for git hooks)
+- **[mise](https://mise.jdx.dev/)** (required): installs Go (the `toolchain` version in `go.mod`), golangci-lint,
+  prek and every other tool at the version pinned in `mise.toml`
 
 ### Setup Development Environment
 
 ```bash
-# Install development tools
-make devtools
+# Install the pinned development tools
+mise trust
+mise install
 
-# Install pre-commit hooks
-make pre-commit-install
+# Install the pre-commit and commit-msg git hooks (prek)
+mise exec -- prek install --hook-command 'mise exec -- prek'
 
 # Build and verify
-make build
-make test
-make lint
+mise run build
+mise run test
+mise run lint
 ```
+
+See [docs/development.md](docs/development.md) for every task (`mise tasks ls`) and how tool versions are managed.
 
 ### Code Quality Standards
 
@@ -69,10 +72,10 @@ We maintain **zero tolerance** for quality issues:
 
 ```bash
 # Run all tests
-make test
+mise run test
 
 # Run with coverage
-make test-coverage
+mise run coverage
 
 # Test specific package
 go test ./internal/generator
@@ -131,10 +134,10 @@ Improve documentation and examples:
 
 ### Before Submitting
 
-- [ ] Code follows style guidelines (`make lint` passes)
-- [ ] Tests added for new features (`make test` passes)
+- [ ] Code follows style guidelines (`mise run lint` passes)
+- [ ] Tests added for new features (`mise run test` passes)
 - [ ] Documentation updated for user-facing changes
-- [ ] No security vulnerabilities (`make security` passes)
+- [ ] No security vulnerabilities (`mise run security` passes)
 - [ ] Commit messages follow [conventional commit format](docs/COMMIT_MESSAGES.md)
 
 ### PR Requirements

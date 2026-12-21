@@ -11,7 +11,7 @@ version: "2"
 # - gocyclo (min: 10): Stricter than SonarCloud (not enforced)
 # - dupl: Aligns with duplicated lines density <= 3%
 # - lll (120 chars): Stricter than SonarCloud (not enforced)
-# - Code coverage: See Makefile target 'test-coverage-check' (>= 60%, goal: 80% for new code)
+# - Code coverage: See mise task 'coverage-check' (>= 72%, goal: 80% for new code)
 #
 # SonarCloud focuses on new code (last 30 days), local linting checks entire codebase
 # Local standards are intentionally stricter in some areas (complexity, line length)

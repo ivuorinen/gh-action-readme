@@ -36,11 +36,12 @@ We take security vulnerabilities seriously. If you discover a security issue in 
 
 We employ multiple layers of automated security scanning:
 
-- **govulncheck**: Go-specific vulnerability scanning
+- **osv-scanner**: Dependency vulnerability scanning against the OSV database, and the license allowlist check
+- **gosec**: Go source security analysis
 - **Trivy**: Container and filesystem security scanning
 - **gitleaks**: Secrets detection and prevention
 - **CodeQL**: Static code analysis
-- **Dependabot**: Automated dependency updates
+- **Renovate**: Automated dependency updates, including every tool pinned in `mise.toml`
 
 ### Secure Development Practices
 
@@ -72,8 +73,8 @@ When using gh-action-readme in your projects:
 
 When contributing to gh-action-readme:
 
-1. **Follow Security Guidelines**: See [CONTRIBUTING.md](CONTRIBUTING.md)
-2. **Run Security Scans**: Use `make security` before submitting PRs
+1. **Follow Security Guidelines**: See [CONTRIBUTING.md](../CONTRIBUTING.md)
+2. **Run Security Scans**: Use `mise run security` before submitting PRs
 3. **Handle Secrets Carefully**: Never commit secrets or API keys
 4. **Update Dependencies**: Keep dependencies current and secure
 
@@ -113,15 +114,16 @@ untrusted action metadata, so only use header/footer content you trust.
 
 ```bash
 # Run all security scans
-make security
+mise run security
 
 # Individual scans
-make vulncheck  # Go vulnerability check
-make trivy      # Filesystem scanning
-make gitleaks   # Secrets detection
+mise run vuln      # Go dependency vulnerability check (osv-scanner)
+mise run gosec     # Go source scan
+mise run trivy     # Filesystem scanning
+mise run gitleaks  # Secrets detection
 
-# Security audit
-make audit      # Comprehensive dependency audit
+# Dependency license check (also fails on known vulnerabilities)
+mise run licenses
 ```
 
 ### CI/CD Security
@@ -152,13 +154,11 @@ Our GitHub Actions workflows automatically run:
 ### Local Development
 
 ```bash
-# Install security tools
-go install golang.org/x/vuln/cmd/govulncheck@latest
-# Install trivy: https://aquasecurity.github.io/trivy/
-# Install gitleaks: https://github.com/gitleaks/gitleaks
+# Install the security tools (osv-scanner, gosec, trivy, gitleaks) at their pinned versions
+mise install
 
 # Run before committing
-make security
+mise run security
 ```
 
 ## Incident Response

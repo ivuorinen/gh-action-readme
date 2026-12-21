@@ -6,7 +6,7 @@ Thank you for considering contributing!
 
 - Fork the repository and create your branch from `main`.
 - If you’ve added code, write tests.
-- Ensure the code builds and tests pass (`make test`).
+- Ensure the code builds and tests pass (`mise run build` and `mise run test`).
 - Follow the code style used in the repository.
 - If you’re adding new features or commands, update the documentation and add usage examples.
 
