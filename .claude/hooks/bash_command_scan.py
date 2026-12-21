@@ -387,14 +387,18 @@ def check_go(args: list[str], ctx: Context) -> str | None:
 
 
 SHELL_VALUES = frozenset({"-o", "-O", "+o", "+O", "--rcfile", "--init-file"})
+END_OF_OPTIONS = ("--", "-")  # bash and dash take a lone - as --
 
 
 def check_shell(args: list[str], ctx: Context, depth: int) -> str | None:
-    """bash -c 'STRING': STRING is a command line whatever it holds, even `>README.md`."""
+    """bash -c 'STRING': STRING is a command line whatever it holds, even `>README.md`.
+    The options end at -- or -, so in `bash -c -- '-x; git push -f'` the word after
+    the -- is STRING, though it starts with -."""
     i, has_c = 0, False
-    while i < len(args) and args[i].startswith(("-", "+")):
+    while i < len(args) and args[i].startswith(("-", "+")) and args[i] not in END_OF_OPTIONS:
         has_c |= not args[i].startswith("--") and "c" in args[i][1:]
         i += 2 if args[i] in SHELL_VALUES else 1
+    i += i < len(args) and args[i] in END_OF_OPTIONS
     return check_text(args[i], Context(ctx.cwd, ctx.root), depth + 1) if has_c and i < len(args) else None
 
 
