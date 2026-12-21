@@ -83,7 +83,9 @@ Commit messages are validated by [committed](https://github.com/crate-ci/committ
 `committed.toml`:
 
 - **commit-msg hook**: Rejects a commit whose message breaks the rules (once the git hooks are installed)
-- **Release script**: `scripts/release.sh` stops if any of the last 10 commits breaks them
+- **Release script**: `scripts/release.sh` warns if any of the last 10 commits breaks them
+- **Merges and reverts**: a commit that concludes a `git merge` or `git revert` keeps git's own message and is not
+  checked
 
 ## Setup
 
