@@ -87,6 +87,10 @@ jobs:
         run: trivy fs --format github --output dependency-results.sbom.json .
 
       - name: Submit the SBOM to the Dependency Graph
+        # Skipped on fork PRs: their GITHUB_TOKEN is read-only whatever the job
+        # asks for, so the POST gets a 403, and gh api (unlike the curl call in
+        # the trivy-action this replaces) fails the step on it.
+        if: ${{ !github.event.pull_request.head.repo.fork }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh api --method POST "repos/$GITHUB_REPOSITORY/dependency-graph/snapshots" --input dependency-results.sbom.json
