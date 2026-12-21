@@ -480,11 +480,18 @@ LEAVES = re.compile(r"\|(?!\|)|&(?!&)")  # an operator after a command: | out of
 Scope = tuple[str, str, bool]  # (the ( or { that opened it, the directory then, whether it runs apart)
 
 
-def check_command(command: Command, ctx: Context, depth: int) -> str | None:
-    """A command that a pipe touches, or that runs in the background, runs in a subshell
-    of its own, so a cd in it does not move the commands after it."""
+def check_command(command: Command, ctx: Context, depth: int, opened_in: set[str]) -> str | None:
+    """Its redirects open in each directory of opened_in. A command that a pipe touches,
+    or that runs in the background, runs in a subshell of its own, so a cd in it does not
+    move the commands after it."""
     cwd = ctx.cwd
-    if any(">" in op and ctx.writes_readme(target) for op, target in command.redirects):
+    writes = (
+        Context(where, ctx.root).writes_readme(target)
+        for op, target in command.redirects
+        if ">" in op
+        for where in opened_in
+    )
+    if any(writes):
         return README
     reason = check_argv(command.words, ctx, depth)
     if PIPED_IN.search(command.before) or LEAVES.match(command.after):
@@ -514,7 +521,7 @@ def enter_scopes(command: Command, ctx: Context, scopes: list[Scope]) -> None:
             scopes.append((char, ctx.cwd, char == "(" or bool(PIPED_IN.search(command.before[:i]))))
         elif char == ")":
             close_scope("(", ctx, scopes)
-    for _ in range(command.closes):
+    for _ in range(command.closers.count("}")):
         close_scope("{", ctx, scopes, bool(LEAVES.match(command.after)))
     if any(char == "(" for char, _, _ in scopes) and unwrap(command.words)[:1] == ["case"]:
         raise ValueError("a case inside ( ... ) is not read; run it outside the subshell")
@@ -534,16 +541,21 @@ def check_text(text: str, ctx: Context, depth: int = 0) -> str | None:
         raise ValueError(TOO_DEEP)
     lexer = Lexer(text).run()
     bodies = sorted(lexer.substitutions, key=lambda sub: sub[0])
-    done, scopes = 0, []
+    done, scopes, visited = 0, [], {ctx.cwd}
     for command in simple_commands(lexer.tokens):
         enter_scopes(command, ctx, scopes)
+        # Bash opens the redirects of `} > f`, `fi > f` or `done > f` before the body runs,
+        # in the directory the compound command began in. That is one this line has been
+        # in, so those redirects are checked in each, which errs toward blocking.
+        opened_in = visited if command.closers else {ctx.cwd}
         # A command's substitutions run just before it, in the directory it runs in,
         # so they are checked before a cd in it, or in an earlier command, moves ctx.
         due = bisect.bisect_right(bodies, command.end, key=lambda sub: sub[0])
-        reason = check_bodies(bodies[done:due], ctx, depth) or check_command(command, ctx, depth)
+        reason = check_bodies(bodies[done:due], ctx, depth) or check_command(command, ctx, depth, opened_in)
         if reason:
             return reason
         done = due
+        visited.add(ctx.cwd)
     return check_bodies(bodies[done:], ctx, depth)
 
 

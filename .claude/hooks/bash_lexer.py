@@ -22,6 +22,8 @@ SPACE = frozenset(" \t\r")
 RESERVED = frozenset({"}", "!", "if", "then", "else", "elif", "do", "while", "until", "coproc"})
 # Bash's `time` prefix, longest form first: -p, then -- after time or -p, end its options.
 TIME_PREFIXES = (["time", "-p", "--"], ["time", "-p"], ["time", "--"], ["time"])
+# Words that end a compound command, as `fi }` or `} done` ends two.
+CLOSERS = frozenset({"}", "fi", "done", "esac"})
 
 
 # --- lexing -------------------------------------------------------------------
@@ -270,22 +272,22 @@ def scan_substitutions(text: str) -> list[str]:
 class Command:
     """A simple command: its argv, its [(redirect operator, target)], the index of the
     token that ends it, the operators before it (since the previous command) and
-    after it, which say whether it runs in a subshell, and how many groups it closes:
-    the literal } words its argv starts with."""
+    after it, which say whether it runs in a subshell, and the compound commands it ends:
+    the literal CLOSERS its argv starts with."""
 
     words: list[str]
     redirects: list[tuple[str, str]]
     end: int
     before: str
     after: str = ""
-    closes: int = 0
+    closers: list[str] = field(default_factory=list)
 
     @classmethod
     def of(
         cls, words: list[Token], redirects: list[tuple[str, str]], end: int, before: str, after: str = ""
     ) -> Command:
-        closes = next((n for n, word in enumerate(words) if word.text != "}" or not word.literal), len(words))
-        return cls([word.text for word in words], redirects, end, before, after, closes)
+        ends = next((n for n, word in enumerate(words) if word.text not in CLOSERS or not word.literal), len(words))
+        return cls([word.text for word in words], redirects, end, before, after, [word.text for word in words[:ends]])
 
 
 def simple_commands(tokens: list[Token]) -> list[Command]:
