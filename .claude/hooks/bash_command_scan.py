@@ -31,7 +31,7 @@ import re
 import sys
 from dataclasses import dataclass, field
 
-from bash_lexer import Lexer, simple_commands
+from bash_lexer import RESERVED, Lexer, simple_commands
 
 BLOCKED_EXIT = 3
 MAX_DEPTH = 5
@@ -98,7 +98,6 @@ def repo_root(cwd: str) -> str | None:
 
 # --- argv normalisation ---------------------------------------------------------
 
-RESERVED = frozenset({"}", "!", "if", "then", "else", "elif", "do", "while", "until", "coproc"})
 # Commands that run a command taken from their arguments; see check_wrapped.
 WRAPPERS = frozenset("time command builtin exec nohup env sudo doas nice timeout stdbuf xargs".split())
 SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh"})

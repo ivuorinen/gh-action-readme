@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 
 OP_CHARS = frozenset(";&|()<>")
 SPACE = frozenset(" \t\r")
+# Words that can come before a command's name in the same simple command.
+RESERVED = frozenset({"}", "!", "if", "then", "else", "elif", "do", "while", "until", "coproc"})
 
 
 # --- lexing -------------------------------------------------------------------
@@ -26,12 +28,20 @@ class Token:
     text: str
     quoted: bool = False
 
-    @property
-    def argument(self) -> bool:
-        """A word of an argv. An unquoted { opens a group instead, so what follows
-        it is a command of its own: the body of `function f { ...; }` or
-        `coproc name { ...; }`."""
-        return self.kind == "word" and (self.text != "{" or self.quoted)
+    def is_argument(self, words: list[str]) -> bool:
+        """Whether this token is a word of its command's argv, after the words so far.
+        An unquoted { in command position opens a group instead, so what follows it
+        is a command of its own; anywhere else, as in `git commit -m {`, it is an argument."""
+        if self.kind != "word":
+            return False
+        return self.text != "{" or self.quoted or not command_position(words)
+
+
+def command_position(words: list[str]) -> bool:
+    """Whether a word after these is where a command's name goes: after reserved words
+    only, or after the name in `function f {` or `coproc name {`."""
+    rest = [word for word in words if word not in RESERVED]
+    return not rest or (len(rest) == 2 and rest[0] == "function") or (len(rest) == 1 and "coproc" in words)
 
 
 @dataclass
@@ -232,7 +242,7 @@ def simple_commands(tokens: list[Token]) -> list[tuple[list[str], list[tuple[str
     while i < len(tokens):
         token = tokens[i]
         i += 1
-        if token.argument:
+        if token.is_argument(words):
             words.append(token.text)
         elif "<" in token.text or ">" in token.text:
             has_target = i < len(tokens) and tokens[i].kind == "word"
