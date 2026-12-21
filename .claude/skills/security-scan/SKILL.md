@@ -7,8 +7,8 @@ Run `mise run security` from the project root. This executes the tasks in `.mise
 
 - `osv-scanner scan source -r .` — dependency vulnerability check (OSV, including the Go vulnerability database)
 - `gosec ./...` — Go static security analysis
-- `trivy fs . --severity HIGH,CRITICAL` — filesystem vulnerability scan
-- `gitleaks git --verbose` — secrets detection across the git history
+- `trivy fs . --severity HIGH,CRITICAL --exit-code 1` — filesystem vulnerability scan; fails on a finding
+- `gitleaks git --verbose --redact` — secrets detection across the git history; found secrets print as REDACTED
 
 For each tool, summarize:
 

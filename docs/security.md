@@ -119,8 +119,8 @@ mise run security
 # Individual scans
 mise run vuln      # Go dependency vulnerability check (osv-scanner)
 mise run gosec     # Go source scan
-mise run trivy     # Filesystem scanning
-mise run gitleaks  # Secrets detection
+mise run trivy     # Filesystem scanning (fails on HIGH or CRITICAL)
+mise run gitleaks  # Secrets detection (secrets redacted in the output)
 
 # Dependency license check (also fails on known vulnerabilities)
 mise run licenses

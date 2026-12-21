@@ -302,8 +302,8 @@ go test -bench=. -benchmem
 mise run security       # Run all scans
 mise run vuln           # Go vulnerabilities (osv-scanner)
 mise run gosec          # Go source scan
-mise run trivy          # Filesystem scan
-mise run gitleaks       # Secrets detection
+mise run trivy          # Filesystem scan (fails on HIGH or CRITICAL)
+mise run gitleaks       # Secrets detection (secrets redacted in the output)
 ```
 
 ### Secure Coding

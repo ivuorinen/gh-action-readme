@@ -2,7 +2,8 @@
 #MISE description="Scan the git history for committed secrets"
 # `gitleaks git` replaces the deprecated `gitleaks detect`. It reads
 # .gitleaks.toml and .gitleaksignore from the repository root. Same command
-# security.yml runs, which checks out the full history for it.
+# security.yml runs, which checks out the full history for it. --redact keeps
+# a found secret out of the output, which CI publishes in its public job log.
 set -euo pipefail
 
-gitleaks git --verbose
+gitleaks git --verbose --redact
