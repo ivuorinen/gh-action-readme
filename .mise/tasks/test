@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+#MISE description="Run the test suite"
+# The property-based tests are ordinary tests in ./internal and
+# ./internal/validation, so this run includes them; `mise run test-property`
+# runs only those, verbosely.
+set -euo pipefail
+
+go test ./...

@@ -1,0 +1,84 @@
+# Tool versions for this repository.
+#
+# The one place tool versions are pinned, except Go, which mise reads from
+# go.mod (see [settings]). The tasks in .mise/tasks/, the git hooks in
+# .pre-commit-config.yaml, the Claude Code hooks in .claude/hooks/ and the
+# workflows in .github/workflows/ all run these binaries through mise, so a
+# local run, a commit hook and CI execute the same versions.
+#
+# Every tool is a prebuilt release binary: no go:, cargo:, npm: or pipx:
+# backend, which would compile or install from source.
+#
+# Every entry names its backend explicitly so Renovate's mise manager can
+# update it. aqua: entries resolve through the github-tags datasource with the
+# leading `v` stripped on both sides. A github: entry compares the pinned value
+# against release tags verbatim unless `version_prefix` is set, so gremlins
+# (not in the aqua registry) sets it; without it `0.9.2` never matches `v0.9.2`.
+#
+# After changing a version here or go.mod's `toolchain` line, run `mise lock`
+# and commit mise.lock: CI installs with `--locked`, which fails on a version
+# the lockfile does not list. renovate-artifacts.yml does this on Renovate's
+# branches.
+#
+# Tasks live in .mise/tasks/ (`mise tasks ls`).
+
+[tools]
+
+# --- Go static analysis and testing --------------------------------------------
+# .golangci.yml enables gosec among its linters and the gofmt, goimports and
+# golines formatters, so `golangci-lint fmt` replaces a separate goimports. A
+# go.mod toolchain newer than the Go this binary was built with makes it refuse
+# the module, so a toolchain bump may need a golangci-lint bump.
+"aqua:golangci/golangci-lint" = "2.16.0"
+# The standalone scanner behind `mise run gosec`.
+"aqua:securego/gosec" = "2.30.0"
+# Mutation testing (`mise run test-mutation`).
+"github:go-gremlins/gremlins" = { version = "0.9.2", version_prefix = "v" }
+# Interactive dependency upgrades (`mise run deps-update`).
+"aqua:oligot/go-mod-upgrade" = "0.13.0"
+
+# --- dependency security and licensing -----------------------------------------
+# Replaces govulncheck, which ships no release binaries: osv-scanner embeds the
+# govulncheck library and runs Go call analysis with the go on PATH. Its
+# --licenses allowlist also replaces go-licenses (`mise run licenses`).
+"aqua:google/osv-scanner" = "2.8.0"
+"aqua:gitleaks/gitleaks" = "8.30.1"
+"aqua:aquasecurity/trivy" = "0.77.0"
+
+# --- formatters and linters the git hooks run ----------------------------------
+"aqua:editorconfig-checker/editorconfig-checker" = "4.0.2"
+"aqua:google/yamlfmt" = "0.21.0"
+# Replaces markdownlint-cli2 (Node); takes its rule settings from
+# .markdownlint.json.
+"aqua:rvben/rumdl" = "0.4.2"
+# shfmt.
+"aqua:mvdan/sh" = "3.12.0"
+"aqua:koalaman/shellcheck" = "0.11.0"
+"aqua:rhysd/actionlint" = "1.7.12"
+# Commit-message linting (commit-msg hook), configured in committed.toml.
+"aqua:crate-ci/committed" = "1.1.12"
+# Runs .claude/hooks/inline_yaml_scan.py (a git hook) and the JSON parsing in
+# the Claude Code guard hooks; both use only the standard library.
+# Precompiled; see python.compile below. 3.14, not 3.15: mise keys pipx/uv tool
+# installs on the active Python, so this pin also decides which Python the
+# globally configured pipx tools resolve to inside this repo, and `mise run`
+# auto-installs any it finds missing. Under 3.15 that install failed for tools
+# whose dependencies publish no 3.15 wheels, which aborted every task.
+python = "3.14.11"
+# Runs .pre-commit-config.yaml, both as the git hook and as `mise run lint`.
+"aqua:j178/prek" = "0.6.1"
+
+# --- build and release ---------------------------------------------------------
+"aqua:goreleaser/goreleaser" = "2.20.6"
+# goreleaser shells out to these during `mise run release` and in release.yml:
+# `signs.cmd: cosign` and the `sboms` block (syft).
+"aqua:sigstore/cosign" = "3.1.6"
+"aqua:anchore/syft" = "1.58.0"
+
+[settings]
+# Go has no entry in [tools]: mise reads its version from go.mod's
+# `toolchain goX.Y.Z` line instead, so go.mod is the only place it is pinned.
+idiomatic_version_file_enable_tools = ["go"]
+# Install python from precompiled python-build-standalone release binaries;
+# never build it from source.
+python.compile = false

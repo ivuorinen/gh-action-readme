@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+#MISE description="Scan the git history for committed secrets"
+# `gitleaks git` replaces the deprecated `gitleaks detect`. It reads
+# .gitleaks.toml and .gitleaksignore from the repository root. Same command
+# security.yml runs, which checks out the full history for it.
+set -euo pipefail
+
+gitleaks git --verbose

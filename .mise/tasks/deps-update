@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+#MISE description="Pick Go module upgrades interactively, then tidy go.mod"
+set -euo pipefail
+
+go-mod-upgrade
+go mod tidy

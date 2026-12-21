@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+#MISE description="Format Go code (golangci-lint fmt) and YAML files (yamlfmt)"
+# golangci-lint fmt applies the formatters .golangci.yml enables (gofmt,
+# goimports, golines). yamlfmt reads .yamlfmt.yml for its rules and excludes.
+set -euo pipefail
+
+golangci-lint fmt
+yamlfmt .

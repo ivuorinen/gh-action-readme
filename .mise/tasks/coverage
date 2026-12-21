@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+#MISE description="Run tests with coverage; writes coverage.out and coverage.html"
+set -euo pipefail
+
+go test ./... -coverprofile=coverage.out -covermode=atomic
+
+echo
+echo "=== Coverage Summary ==="
+go tool cover -func=coverage.out | tail -1
+
+echo
+echo "=== Function Coverage (highest first) ==="
+go tool cover -func=coverage.out | awk '$1 != "total:" { print $3, $1, $2 }' | sort -nr
+
+go tool cover -html=coverage.out -o coverage.html
+echo
+echo "Wrote coverage.out and coverage.html"

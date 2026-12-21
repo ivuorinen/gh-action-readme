@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+#MISE description="Rehearse a release with GoReleaser (snapshot, nothing published)"
+# No --skip-publish: GoReleaser v2 removed the individual --skip-* flags in
+# favour of --skip=<option>, so the pinned version would reject the whole
+# command with "unknown flag". --snapshot already implies
+# --skip=announce,publish,validate, so nothing needs to replace it.
+# The docker and sign steps still run: they need docker buildx and cosign
+# (pinned in mise.toml) on the machine.
+set -euo pipefail
+
+goreleaser release --clean --snapshot

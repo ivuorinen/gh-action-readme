@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+#MISE description="Run only the property-based tests, verbosely"
+set -euo pipefail
+
+echo "Running property tests on validation..."
+go test -v ./internal/validation -run ".*Properties" -timeout 30s
+echo "Running property tests on parser..."
+go test -v ./internal -run ".*Properties" -timeout 30s
