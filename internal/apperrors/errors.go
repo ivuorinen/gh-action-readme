@@ -35,6 +35,14 @@ type ContextualError struct {
 	Details     map[string]string
 }
 
+// New creates a new ContextualError with the given code and message.
+func New(code appconstants.ErrorCode, message string) *ContextualError {
+	return &ContextualError{
+		Code: code,
+		Err:  errors.New(message),
+	}
+}
+
 // Error implements the error interface.
 func (ce *ContextualError) Error() string {
 	var b strings.Builder
@@ -92,14 +100,6 @@ func (ce *ContextualError) Is(target error) bool {
 
 	// Check wrapped error
 	return errors.Is(ce.Err, target)
-}
-
-// New creates a new ContextualError with the given code and message.
-func New(code appconstants.ErrorCode, message string) *ContextualError {
-	return &ContextualError{
-		Code: code,
-		Err:  errors.New(message),
-	}
 }
 
 // WithSuggestions adds suggestions to a ContextualError.
