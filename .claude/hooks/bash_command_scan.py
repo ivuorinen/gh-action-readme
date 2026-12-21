@@ -54,6 +54,13 @@ class Token:
     text: str
     quoted: bool = False
 
+    @property
+    def argument(self) -> bool:
+        """A word of an argv. An unquoted { opens a group instead, so what follows
+        it is a command of its own: the body of `function f { ...; }` or
+        `coproc name { ...; }`."""
+        return self.kind == "word" and (self.text != "{" or self.quoted)
+
 
 @dataclass
 class Lexer:
@@ -250,7 +257,7 @@ def simple_commands(tokens: list[Token]) -> list[tuple[list[str], list[tuple[str
     while i < len(tokens):
         token = tokens[i]
         i += 1
-        if token.kind == "word":
+        if token.argument:
             words.append(token.text)
         elif "<" in token.text or ">" in token.text:
             has_target = i < len(tokens) and tokens[i].kind == "word"
@@ -310,7 +317,7 @@ def repo_root(cwd: str) -> str | None:
 
 # --- argv normalisation ---------------------------------------------------------
 
-RESERVED = frozenset({"{", "}", "!", "if", "then", "else", "elif", "do", "while", "until"})
+RESERVED = frozenset({"}", "!", "if", "then", "else", "elif", "do", "while", "until", "coproc"})
 # Wrapper commands and the short options of theirs that take a separate value.
 WRAPPERS = {"time": "", "command": "", "builtin": "", "exec": "a", "nohup": "", "env": "uCS", "sudo": "ugCDhprtT"}
 WRAPPERS |= {"doas": "uC", "nice": "n", "timeout": "sk", "stdbuf": "ioe", "xargs": "IdnPELsa"}
