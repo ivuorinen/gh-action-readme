@@ -6,9 +6,9 @@ on stdin. The command is split into simple commands, each with its own argv,
 so an option is judged by the command it belongs to: a `-n` inside a commit
 message, or the `-f` of an `rm` later in a chain, is not a git option. Quotes,
 comments, line continuations and here-documents are understood; the text of a
-command substitution ($(...) or backticks) outside single quotes, and of an
-unquoted here-document, is checked as a command of its own, since the shell
-runs it.
+command substitution ($(...) or backticks) outside single quotes, of a process
+substitution (<(...) or >(...)) outside quotes, and of an unquoted
+here-document, is checked as a command of its own, since the shell runs it.
 
 Enforces:
     git-conduct.md: no --no-verify or `git commit -n`, no force-push.
@@ -107,10 +107,20 @@ class Lexer:
         end = self.text.find("\n", self.pos)
         self.pos = len(self.text) if end < 0 else end
 
+    def at_process_substitution(self) -> bool:
+        return self.text.startswith(("<(", ">("), self.pos)
+
     def operator(self, fd_prefix: str) -> None:
+        if self.at_process_substitution():  # bash runs the body and passes a /dev/fd path as the word
+            body, self.pos = capture_paren(self.text, self.pos)
+            self.substitutions.append(body)
+            self.tokens.append(Token("word", "/dev/fd/63"))
+            return
         start = self.pos
         while self.pos < len(self.text) and self.text[self.pos] in OP_CHARS:
             self.pos += 1
+            if self.at_process_substitution():
+                break
         text = fd_prefix + self.text[start : self.pos]
         self.tokens.append(Token("op", text))
         if text.endswith("<<") and not text.endswith("<<<"):  # <<< is a here-string
@@ -134,7 +144,8 @@ class Lexer:
                 break
             quoted |= self.word_char(char, chars)
         text = "".join(chars)
-        if text.isdigit() and not quoted and self.text.startswith(("<", ">"), self.pos):
+        redirect = self.text.startswith(("<", ">"), self.pos) and not self.at_process_substitution()
+        if text.isdigit() and not quoted and redirect:  # 2>x redirects; 2>(x) is the word 2/dev/fd/63
             self.operator(text)
             return None
         token = Token("word", text, quoted)
@@ -203,6 +214,7 @@ def capture_backquote(text: str, pos: int) -> tuple[str, int]:
 
 
 def capture_paren(text: str, pos: int) -> tuple[str, int]:
+    """Returns the body of the $(, <( or >( at pos and its end."""
     depth, end, quote = 1, pos + 2, ""
     while end < len(text) and depth:
         char = text[end]
@@ -214,7 +226,7 @@ def capture_paren(text: str, pos: int) -> tuple[str, int]:
             depth += {"(": 1, ")": -1}.get(char, 0)
         end += 2 if char == "\\" and quote != "'" else 1
     if depth:
-        raise ValueError("unterminated $(")
+        raise ValueError(f"unterminated {text[pos : pos + 2]}")
     return text[pos + 2 : end - 1], end
 
 
