@@ -36,13 +36,14 @@ class Token:
 
 @dataclass
 class Lexer:
-    """Splits shell text into tokens and collects command-substitution bodies."""
+    """Splits shell text into tokens and collects command-substitution bodies, each
+    with the index of the token it is part of, which places it in its command."""
 
     text: str
     pos: int = 0
     tokens: list[Token] = field(default_factory=list)
-    substitutions: list[str] = field(default_factory=list)
-    heredocs: list[tuple[str, bool, bool]] = field(default_factory=list)
+    substitutions: list[tuple[int, str]] = field(default_factory=list)  # (token index, body)
+    heredocs: list[tuple[str, bool, bool, int]] = field(default_factory=list)  # ..., index of its <<
 
     def run(self) -> Lexer:
         while self.pos < len(self.text):
@@ -64,10 +65,10 @@ class Lexer:
     def newline(self) -> None:
         self.tokens.append(Token("nl", "\n"))
         self.pos += 1
-        for delimiter, strip_tabs, quoted in self.heredocs:
+        for delimiter, strip_tabs, quoted, index in self.heredocs:
             body = self.heredoc_body(delimiter, strip_tabs)
-            if not quoted:
-                self.substitutions += scan_substitutions(body)
+            if not quoted:  # the body is read here, after its line, but belongs to the << command
+                self.substitutions += [(index, sub) for sub in scan_substitutions(body)]
         self.heredocs = []
 
     def heredoc_body(self, delimiter: str, strip_tabs: bool) -> str:
@@ -92,7 +93,7 @@ class Lexer:
     def operator(self, fd_prefix: str) -> None:
         if self.at_process_substitution():  # bash runs the body and passes a /dev/fd path as the word
             body, self.pos = capture_paren(self.text, self.pos)
-            self.substitutions.append(body)
+            self.substitutions.append((len(self.tokens), body))
             self.tokens.append(Token("word", "/dev/fd/63"))
             return
         start = self.pos
@@ -106,13 +107,14 @@ class Lexer:
             self.heredoc_operator()
 
     def heredoc_operator(self) -> None:
+        index = len(self.tokens) - 1  # the << just added
         strip_tabs = self.text.startswith("-", self.pos)
         self.pos += strip_tabs
         while self.pos < len(self.text) and self.text[self.pos] in SPACE:
             self.pos += 1
         delimiter = self.word()
         if delimiter is not None:
-            self.heredocs.append((delimiter.text, strip_tabs, delimiter.quoted))
+            self.heredocs.append((delimiter.text, strip_tabs, delimiter.quoted, index))
 
     def word(self) -> Token | None:
         chars: list[str] = []
@@ -174,7 +176,7 @@ class Lexer:
         if char == "$" and not self.text.startswith("$(", self.pos):
             return False
         body, self.pos = capture_substitution(self.text, self.pos)
-        self.substitutions.append(body)
+        self.substitutions.append((len(self.tokens), body))  # the index the word being read gets
         return True
 
 
@@ -223,8 +225,9 @@ def scan_substitutions(text: str) -> list[str]:
     return bodies
 
 
-def simple_commands(tokens: list[Token]) -> list[tuple[list[str], list[tuple[str, str]]]]:
-    """Groups tokens into simple commands: (argv, [(redirect operator, target)])."""
+def simple_commands(tokens: list[Token]) -> list[tuple[list[str], list[tuple[str, str]], int]]:
+    """Groups tokens into simple commands: (argv, [(redirect operator, target)], index
+    of the token that ends the command)."""
     commands, words, redirects, i = [], [], [], 0
     while i < len(tokens):
         token = tokens[i]
@@ -236,7 +239,7 @@ def simple_commands(tokens: list[Token]) -> list[tuple[list[str], list[tuple[str
             redirects.append((token.text, tokens[i].text if has_target else ""))
             i += has_target
         else:
-            commands.append((words, redirects))
+            commands.append((words, redirects, i - 1))
             words, redirects = [], []
-    commands.append((words, redirects))
+    commands.append((words, redirects, len(tokens)))
     return [command for command in commands if command[0] or command[1]]

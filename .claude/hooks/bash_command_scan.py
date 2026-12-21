@@ -24,6 +24,7 @@ other status is a failure, which the guard also turns into a block.
 
 from __future__ import annotations
 
+import bisect
 import json
 import os
 import re
@@ -463,21 +464,36 @@ def check_argv(words: list[str], ctx: Context, depth: int) -> str | None:
     return handler(args, ctx, depth) if handler else None
 
 
-def check_text(text: str, ctx: Context, depth: int = 0) -> str | None:
-    if depth > MAX_DEPTH:  # fail closed rather than leave a nested command unchecked
-        raise ValueError(TOO_DEEP)
-    lexer = Lexer(text).run()
-    for words, redirects in simple_commands(lexer.tokens):
-        if any(">" in op and ctx.writes_readme(target) for op, target in redirects):
-            return README
-        reason = check_argv(words, ctx, depth)
-        if reason:
-            return reason
-    for body in lexer.substitutions:
+def check_command(words: list[str], redirects: list[tuple[str, str]], ctx: Context, depth: int) -> str | None:
+    if any(">" in op and ctx.writes_readme(target) for op, target in redirects):
+        return README
+    return check_argv(words, ctx, depth)
+
+
+def check_bodies(bodies: list[tuple[int, str]], ctx: Context, depth: int) -> str | None:
+    """Checks each substitution body as a command line of its own, run from ctx's directory."""
+    for _, body in bodies:
         reason = check_text(body, Context(ctx.cwd, ctx.root), depth + 1)
         if reason:
             return reason
     return None
+
+
+def check_text(text: str, ctx: Context, depth: int = 0) -> str | None:
+    if depth > MAX_DEPTH:  # fail closed rather than leave a nested command unchecked
+        raise ValueError(TOO_DEEP)
+    lexer = Lexer(text).run()
+    bodies = sorted(lexer.substitutions, key=lambda sub: sub[0])
+    done = 0
+    for words, redirects, end in simple_commands(lexer.tokens):
+        # A command's substitutions run just before it, in the directory it runs in,
+        # so they are checked before a cd in it, or in an earlier command, moves ctx.
+        due = bisect.bisect_right(bodies, end, key=lambda sub: sub[0])
+        reason = check_bodies(bodies[done:due], ctx, depth) or check_command(words, redirects, ctx, depth)
+        if reason:
+            return reason
+        done = due
+    return check_bodies(bodies[done:], ctx, depth)
 
 
 def main() -> int:
