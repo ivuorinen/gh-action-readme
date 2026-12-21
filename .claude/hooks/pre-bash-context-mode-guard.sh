@@ -25,10 +25,16 @@ set -uo pipefail
 
 # Emits the deny payload for the given reason. It only REPORTS: every call site
 # must be followed immediately by `exit 0`, or the command falls open.
+# The reason is JSON-escaped in bash, not through hook_python: when mise or
+# python3 is what failed, the reason naming mise must still reach Claude.
 deny() {
   local reason="$1"
-  printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":%s}}\n' \
-    "$(printf '%s' "$reason" | hook_python -c 'import sys,json; print(json.dumps(sys.stdin.read()))' 2>/dev/null || printf '"context-mode routing required"')"
+  reason=${reason//\\/\\\\}
+  reason=${reason//\"/\\\"}
+  reason=${reason//$'\n'/\\n}
+  reason=${reason//$'\r'/\\r}
+  reason=${reason//$'\t'/\\t}
+  printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$reason"
 
   return 0
 }
