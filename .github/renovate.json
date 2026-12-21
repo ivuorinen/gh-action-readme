@@ -17,16 +17,8 @@
   "gomod": {
     "enabled": true
   },
-  "customManagers": [
-    {
-      "customType": "regex",
-      "managerFilePatterns": [
-        "/^Makefile$/"
-      ],
-      "matchStrings": [
-        "# renovate: datasource=(?<datasource>[a-z-]+) depName=(?<depName>[^\\n]+)\\n[A-Z_]+_VERSION := (?<currentValue>[^\\n]+)"
-      ]
-    }
+  "gitIgnoredAuthors": [
+    "189535814+fiximus@users.noreply.github.com"
   ],
   "packageRules": [
     {

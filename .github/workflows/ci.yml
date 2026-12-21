@@ -19,29 +19,24 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    env:
+      # Only the tools this job calls. Without the list, the action installs
+      # every tool in mise.toml, and `mise run` would install any it skipped.
+      MISE_ENABLE_TOOLS: go,aqua:google/osv-scanner
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+          persist-credentials: false
+      - name: Install the toolchain from mise.toml
+        # mise.toml (and go.mod, for Go) is the only place these versions live;
+        # each step below runs the same task a local run does.
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          go-version-file: "go.mod"
-          check-latest: true
-      - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        with:
-          version: v2.16.0
-      - name: Setup Node.js for EditorConfig tools
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "26"
-      - name: Install EditorConfig tools
-        run: npm install -g --ignore-scripts eclint@2.8.1
-      - name: Check EditorConfig compliance
-        run: eclint check .
+          version: 2026.12.14
+          cache_key_prefix: mise-test # the Lint job caches a different tool set
       - name: Run unit tests with coverage gate
-        run: make test-coverage-check
+        run: mise run coverage-check
       # Publishes coverage.out (written by the step above) to SonarCloud. This
       # requires CI-based analysis: SonarCloud's Automatic Analysis cannot import
       # coverage, so sonar.go.coverage.reportPaths is ignored under it and the
@@ -54,12 +49,14 @@ jobs:
         uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      # The property-based tests are ordinary tests, so the two runs above
+      # already include them.
       - name: Run unit tests under the race detector
-        run: make test-race
-      - name: Run property-based tests
-        run: make test-property
+        run: mise run test-race
+      # osv-scanner's --licenses scan also reports known vulnerabilities, so a
+      # vulnerable dependency fails this step too.
       - name: Verify dependency licences and third-party notices
-        run: make licenses
+        run: mise run licenses
       - name: Example Action Readme Generation
         run: |
           go run . gen testdata/example-action --output example-README.md
@@ -102,3 +99,42 @@ jobs:
             docs/
             testdata/example-action/example-README.md
           retention-days: 7
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15 # a cold mise cache installs go, python and the linters
+    permissions:
+      contents: read # check out the repository
+    env:
+      # The tools the hooks in .pre-commit-config.yaml call.
+      MISE_ENABLE_TOOLS: go,python,aqua:golangci/golangci-lint,aqua:j178/prek,aqua:google/yamlfmt,aqua:rvben/rumdl,aqua:mvdan/sh,aqua:koalaman/shellcheck,aqua:rhysd/actionlint,aqua:editorconfig-checker/editorconfig-checker
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the linters from mise.toml
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.12.14
+          cache_key_prefix: mise-lint # the test job caches a different tool set
+
+      - name: golangci-lint
+        # --fix=false overrides `issues.fix: true` in .golangci.yml so CI reports
+        # instead of rewriting the source it is meant to be checking.
+        # install-mode none runs the mise-installed binary; the action stays for
+        # its problem matchers, which annotate findings on the PR diff.
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          install-mode: none
+          args: --fix=false
+
+      - name: Run the git hooks on every file
+        # The hooks a commit runs, at the mise.toml versions. A hook that rewrites
+        # a file fails the step, so unformatted code fails here as it would
+        # locally. golangci-lint is skipped because the step above already ran it.
+        run: mise run lint
+        env:
+          SKIP: golangci-lint

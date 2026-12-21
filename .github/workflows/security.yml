@@ -22,27 +22,36 @@ permissions: {}
 
 jobs:
   # Comprehensive security coverage:
-  # - govulncheck: Go-specific vulnerability scanning
+  # - govulncheck: Go vulnerability scanning with osv-scanner (`mise run vuln`),
+  #   which reads the Go vulnerability database and embeds govulncheck's call
+  #   analysis; govulncheck itself publishes no release binaries
   # - trivy: Multi-language dependency & filesystem scanning
   # - gitleaks: Secrets detection in code history
   # - dependency-review: PR-level dependency analysis
+  # Every scanner is the binary pinned in mise.toml, the one `mise run security`
+  # runs locally; each job installs only the tools it calls (MISE_ENABLE_TOOLS).
   govulncheck:
     name: Go Vulnerability Check
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    env:
+      MISE_ENABLE_TOOLS: go,aqua:google/osv-scanner
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Run govulncheck
-        uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
+      - name: Install the scanner from mise.toml
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          go-version-file: go.mod
-          go-package: ./...
-          repo-checkout: false
+          version: 2026.12.14
+          cache_key_prefix: mise-vuln
+
+      - name: Check dependencies for known vulnerabilities
+        run: mise run vuln
 
   trivy:
     name: Trivy Security Scan
@@ -50,20 +59,23 @@ jobs:
     permissions:
       contents: write # needed for Dependency Submission API (SBOM)
       security-events: write
+    env:
+      MISE_ENABLE_TOOLS: aqua:aquasecurity/trivy
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Trivy from mise.toml
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.12.14
+          cache_key_prefix: mise-trivy
 
       - name: Run Trivy vulnerability scanner in repo mode
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          scan-type: "fs"
-          scan-ref: "."
-          format: "sarif"
-          output: "trivy-results.sarif"
-          severity: "CRITICAL,HIGH,MEDIUM"
+        run: trivy fs --format sarif --output trivy-results.sarif --severity CRITICAL,HIGH,MEDIUM .
 
       - name: Upload Trivy scan results to GitHub Security tab
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
@@ -71,31 +83,36 @@ jobs:
         with:
           sarif_file: "trivy-results.sarif"
 
-      - name: Run Trivy in GitHub SBOM mode and submit results to Dependency Graph
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          scan-type: "fs"
-          format: "github"
-          output: "dependency-results.sbom.json"
-          image-ref: "."
-          github-pat: ${{ secrets.GITHUB_TOKEN }}
+      - name: Run Trivy in GitHub SBOM mode
+        run: trivy fs --format github --output dependency-results.sbom.json .
+
+      - name: Submit the SBOM to the Dependency Graph
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh api --method POST "repos/$GITHUB_REPOSITORY/dependency-graph/snapshots" --input dependency-results.sbom.json
 
   secrets:
     name: Secrets Detection
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    env:
+      MISE_ENABLE_TOOLS: aqua:gitleaks/gitleaks
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # Full history for gitleaks
+          persist-credentials: false
+
+      - name: Install gitleaks from mise.toml
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.12.14
+          cache_key_prefix: mise-gitleaks
 
       - name: Run gitleaks to detect secrets
-        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE}} # Only required for gitleaks-action pro
+        run: mise run gitleaks
 
   docker-security:
     name: Docker Image Security
@@ -104,17 +121,20 @@ jobs:
       contents: read
       security-events: write
     if: github.event_name != 'pull_request' # Skip on PRs to avoid building images unnecessarily
+    env:
+      MISE_ENABLE_TOOLS: go,aqua:aquasecurity/trivy
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - name: Install Go and Trivy from mise.toml
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          go-version-file: "go.mod"
-          check-latest: true
+          version: 2026.12.14
+          cache_key_prefix: mise-docker
 
       - name: Build the bin
         shell: bash
@@ -138,11 +158,7 @@ jobs:
         run: docker build --build-arg TARGETPLATFORM=${{ env.TARGETPLATFORM }} -t gh-action-readme:test .
 
       - name: Run Trivy vulnerability scanner on Docker image
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: "gh-action-readme:test"
-          format: "sarif"
-          output: "trivy-docker-results.sarif"
+        run: trivy image --format sarif --output trivy-docker-results.sarif gh-action-readme:test
 
       - name: Upload Docker Trivy scan results
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
@@ -162,6 +178,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Dependency Review
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
