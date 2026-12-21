@@ -15,8 +15,10 @@ file_path=$(tool_input_field file_path <<<"$input") || exit 2
 
 REPO_ROOT=$(git -C "$(dirname "$file_path")" rev-parse --show-toplevel 2>/dev/null) || exit 0
 
-# Normalize to absolute path so relative inputs like "./README.md" are caught
-abs_file_path=$(cd "$(dirname "$file_path")" 2>/dev/null && echo "$PWD/$(basename "$file_path")") || abs_file_path="$file_path"
+# Normalize to an absolute physical path so relative inputs like "./README.md"
+# are caught, and so a checkout reached through a symlinked directory compares
+# equal to the physical root git reports above.
+abs_file_path=$(cd "$(dirname "$file_path")" 2>/dev/null && echo "$(pwd -P)/$(basename "$file_path")") || abs_file_path="$file_path"
 
 # Case-insensitive compare: on macOS APFS, README.md/readme.md/ReadMe.md are the
 # same file, so lowercase both sides before matching.
