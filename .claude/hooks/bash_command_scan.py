@@ -176,11 +176,20 @@ def leading_options(args: list[str], spec: Spec) -> dict[str, str]:
     return values
 
 
+def long_name(name: str, names: frozenset[str]) -> str:
+    """The option getopt_long reads name as: itself, or the one option it uniquely
+    abbreviates (--split-s is --split-string). A tool that takes no abbreviation,
+    such as mise, rejects one anyway."""
+    matches = [full for full in names if full.startswith(name)]
+    return matches[0] if name not in names and len(matches) == 1 else name
+
+
 def parse_long(arg: str, rest: list[str], spec: Spec, flags: set[str], values: dict[str, str]) -> int:
     name, has_value, value = arg.partition("=")
     for full, flag, shortest in spec.long_flags:
         if len(name) >= shortest and full.startswith(name):
             flags.add(flag)
+    name = long_name(name, spec.long_values)
     if has_value:
         values[name] = value
         return 0
