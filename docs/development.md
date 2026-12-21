@@ -26,6 +26,9 @@ cd testdata/
   included (its version comes from the `toolchain` line in `go.mod`). Every tool is a prebuilt release binary.
 - **A C compiler** (optional, for `mise run test-race`: the race detector needs cgo)
 - **Docker** (optional, for containerized testing and `mise run release`)
+- **Claude Code v2.1.295 or later** (optional, for the agent hooks in `.claude/settings.json`): the guards there set
+  `"onFailure": "block"`, which earlier versions do not support. On those, a guard that fails to run (mise or python3
+  missing, an untrusted `mise.toml`) is a non-blocking error, and the tool call goes ahead unchecked.
 
 ### Quick Start
 
