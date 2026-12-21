@@ -1,9 +1,11 @@
 ---
 name: security-scan
-description: Run all project security scans (mise run security) and summarize findings by tool and severity
+description: Run all project security scans (mise run --continue-on-error security) and summarize findings by tool and severity
 ---
 
-Run `mise run security` from the project root. This executes the tasks in `.mise/tasks/`:
+Run `mise run --continue-on-error security` from the project root. Without the flag, the first scan to fail stops the
+others, so a trivy finding could hide what gitleaks would report; with it, every scan runs to the end and the command
+still exits non-zero. This executes the tasks in `.mise/tasks/`:
 
 - `osv-scanner scan source -r .` — dependency vulnerability check (OSV, including the Go vulnerability database)
 - `gosec ./...` — Go static security analysis
