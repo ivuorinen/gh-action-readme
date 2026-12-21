@@ -1,0 +1,685 @@
+#!/usr/bin/env python3
+"""Check a Bash tool call for prohibited git options and README.md writes.
+
+Called by pre-bash-dangerous-guard.sh with the Claude Code hook payload (JSON)
+on stdin. The command is split into simple commands, each with its own argv,
+so an option is judged by the command it belongs to: a `-n` inside a commit
+message, or the `-f` of an `rm` later in a chain, is not a git option. Quotes,
+comments, line continuations and here-documents are understood; the text of a
+command substitution ($(...) or backticks) outside single quotes, and of an
+unquoted here-document, is checked as a command of its own, since the shell
+runs it.
+
+Enforces:
+    git-conduct.md: no --no-verify or `git commit -n`, no force-push.
+    no-commit-bylines.md: no `git commit -s` or --signoff.
+    readme-protection.md: no write to README.md, whether a redirect, the
+    destination of a write command, `mise run readme`, or a
+    `gh-action-readme gen` that writes the repository-root README.md.
+
+Exit status: 0 allowed; 3 blocked, with "BLOCKED: <reason>" on stdout. Any
+other status is a failure, which the guard also turns into a block.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+from dataclasses import dataclass, field
+
+BLOCKED_EXIT = 3
+MAX_DEPTH = 5
+
+NO_VERIFY = "--no-verify skips required git hooks (git-conduct.md). Fix the underlying hook failure instead."
+COMMIT_N = "git commit -n skips required git hooks (git-conduct.md). Fix the underlying hook failure instead."
+FORCE_PUSH = "force-push is prohibited (git-conduct.md). Use a new branch or a revert commit."
+SIGNOFF = "-s/--signoff generates a Signed-off-by trailer (no-commit-bylines.md). Remove it."
+README = "README.md is protected (readme-protection.md). Do not write it from Bash; use /tmp/ or testdata/."
+
+OP_CHARS = frozenset(";&|()<>")
+SPACE = frozenset(" \t\r")
+ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+
+# --- lexing -------------------------------------------------------------------
+
+
+@dataclass
+class Token:
+    kind: str  # "word", "op" or "nl"
+    text: str
+    quoted: bool = False
+
+
+@dataclass
+class Lexer:
+    """Splits shell text into tokens and collects command-substitution bodies."""
+
+    text: str
+    pos: int = 0
+    tokens: list[Token] = field(default_factory=list)
+    substitutions: list[str] = field(default_factory=list)
+    heredocs: list[tuple[str, bool, bool]] = field(default_factory=list)
+
+    def run(self) -> Lexer:
+        while self.pos < len(self.text):
+            char = self.text[self.pos]
+            if char in SPACE:
+                self.pos += 1
+            elif self.text.startswith("\\\n", self.pos):  # line continuation
+                self.pos += 2
+            elif char == "\n":
+                self.newline()
+            elif char == "#":
+                self.comment()
+            elif char in OP_CHARS:
+                self.operator("")
+            else:
+                self.word()
+        return self
+
+    def newline(self) -> None:
+        self.tokens.append(Token("nl", "\n"))
+        self.pos += 1
+        for delimiter, strip_tabs, quoted in self.heredocs:
+            body = self.heredoc_body(delimiter, strip_tabs)
+            if not quoted:
+                self.substitutions += scan_substitutions(body)
+        self.heredocs = []
+
+    def heredoc_body(self, delimiter: str, strip_tabs: bool) -> str:
+        lines = []
+        while self.pos < len(self.text):
+            end = self.text.find("\n", self.pos)
+            end = len(self.text) if end < 0 else end
+            line = self.text[self.pos : end]
+            self.pos = end + 1
+            if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                break
+            lines.append(line)
+        return "\n".join(lines)
+
+    def comment(self) -> None:
+        end = self.text.find("\n", self.pos)
+        self.pos = len(self.text) if end < 0 else end
+
+    def operator(self, fd_prefix: str) -> None:
+        start = self.pos
+        while self.pos < len(self.text) and self.text[self.pos] in OP_CHARS:
+            self.pos += 1
+        text = fd_prefix + self.text[start : self.pos]
+        self.tokens.append(Token("op", text))
+        if text.endswith("<<") and not text.endswith("<<<"):  # <<< is a here-string
+            self.heredoc_operator()
+
+    def heredoc_operator(self) -> None:
+        strip_tabs = self.text.startswith("-", self.pos)
+        self.pos += strip_tabs
+        while self.pos < len(self.text) and self.text[self.pos] in SPACE:
+            self.pos += 1
+        delimiter = self.word()
+        if delimiter is not None:
+            self.heredocs.append((delimiter.text, strip_tabs, delimiter.quoted))
+
+    def word(self) -> Token | None:
+        chars: list[str] = []
+        quoted = False
+        while self.pos < len(self.text):
+            char = self.text[self.pos]
+            if char in SPACE or char == "\n" or char in OP_CHARS:
+                break
+            quoted |= self.word_char(char, chars)
+        text = "".join(chars)
+        if text.isdigit() and not quoted and self.text.startswith(("<", ">"), self.pos):
+            self.operator(text)
+            return None
+        token = Token("word", text, quoted)
+        self.tokens.append(token)
+        return token
+
+    def word_char(self, char: str, chars: list[str]) -> bool:
+        """Consumes one unit of a word into chars; returns whether it quoted."""
+        if char == "'":
+            end = self.text.find("'", self.pos + 1)
+            if end < 0:
+                raise ValueError("unterminated single quote")
+            chars.append(self.text[self.pos + 1 : end])
+            self.pos = end + 1
+            return True
+        if char == '"':
+            chars.append(self.double_quoted())
+            return True
+        if char == "\\":
+            chars.append(self.text[self.pos + 1 : self.pos + 2].replace("\n", ""))
+            self.pos += 2
+            return True
+        if char in "$`" and self.substitution(char):
+            return False
+        chars.append(char)
+        self.pos += 1
+        return False
+
+    def double_quoted(self) -> str:
+        chars = []
+        self.pos += 1
+        while self.pos < len(self.text):
+            char = self.text[self.pos]
+            if char == '"':
+                self.pos += 1
+                return "".join(chars)
+            if char == "\\":
+                chars.append(self.text[self.pos + 1 : self.pos + 2])
+                self.pos += 2
+            elif not (char in "$`" and self.substitution(char)):
+                chars.append(char)
+                self.pos += 1
+        raise ValueError("unterminated double quote")
+
+    def substitution(self, char: str) -> bool:
+        """Captures $(...) or `...` at pos; returns False if there is none."""
+        if char == "$" and not self.text.startswith("$(", self.pos):
+            return False
+        body, self.pos = capture_substitution(self.text, self.pos)
+        self.substitutions.append(body)
+        return True
+
+
+def capture_substitution(text: str, pos: int) -> tuple[str, int]:
+    """Returns the body of the $(...) or `...` starting at pos, and its end."""
+    if text[pos] == "`":
+        end = pos + 1
+        while end < len(text) and text[end] != "`":
+            end += 2 if text[end] == "\\" else 1
+        if end >= len(text):
+            raise ValueError("unterminated backquote")
+        return text[pos + 1 : end], end + 1
+    depth, end, quote = 1, pos + 2, ""
+    while end < len(text) and depth:
+        char = text[end]
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        else:
+            depth += {"(": 1, ")": -1}.get(char, 0)
+        end += 2 if char == "\\" and quote != "'" else 1
+    if depth:
+        raise ValueError("unterminated $(")
+    return text[pos + 2 : end - 1], end
+
+
+def scan_substitutions(text: str) -> list[str]:
+    """Bodies of every $(...) and `...` in text (an unquoted here-document)."""
+    bodies, pos = [], 0
+    while pos < len(text):
+        if text[pos] == "\\":
+            pos += 2
+        elif text[pos] == "`" or text.startswith("$(", pos):
+            body, pos = capture_substitution(text, pos)
+            bodies.append(body)
+        else:
+            pos += 1
+    return bodies
+
+
+def simple_commands(tokens: list[Token]) -> list[tuple[list[str], list[tuple[str, str]]]]:
+    """Groups tokens into simple commands: (argv, [(redirect operator, target)])."""
+    commands, words, redirects, i = [], [], [], 0
+    while i < len(tokens):
+        token = tokens[i]
+        i += 1
+        if token.kind == "word":
+            words.append(token.text)
+        elif "<" in token.text or ">" in token.text:
+            has_target = i < len(tokens) and tokens[i].kind == "word"
+            redirects.append((token.text, tokens[i].text if has_target else ""))
+            i += has_target
+        else:
+            commands.append((words, redirects))
+            words, redirects = [], []
+    commands.append((words, redirects))
+    return [command for command in commands if command[0] or command[1]]
+
+
+# --- context ------------------------------------------------------------------
+
+
+@dataclass
+class Context:
+    cwd: str
+    root: str | None
+
+    def resolve(self, path: str) -> str:
+        return os.path.realpath(os.path.join(self.cwd, os.path.expanduser(path)))
+
+    def is_dir(self, path: str) -> bool:
+        return path.endswith("/") or path in (".", "..") or os.path.isdir(self.resolve(path))
+
+    def chdir(self, path: str) -> None:
+        if path != "-":
+            self.cwd = self.resolve(path)
+
+    def is_root_readme(self, path: str) -> bool:
+        resolved = self.resolve(path)
+        return self.root is not None and is_readme(resolved) and os.path.dirname(resolved) == self.root
+
+    def holds_root(self, directory: str) -> bool:
+        """Whether the repository root is directory or inside it."""
+        if self.root is None:
+            return False
+        resolved = self.resolve(directory)
+        return self.root == resolved or self.root.startswith(resolved.rstrip("/") + "/")
+
+
+def is_readme(path: str) -> bool:
+    return os.path.basename(path.rstrip("/")).lower() == "readme.md"
+
+
+def repo_root(cwd: str) -> str | None:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=10
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    root = proc.stdout.strip() if proc.returncode == 0 else os.environ.get("CLAUDE_PROJECT_DIR", "")
+    return os.path.realpath(root) if root else None
+
+
+# --- argv normalisation ---------------------------------------------------------
+
+RESERVED = frozenset({"{", "}", "!", "if", "then", "else", "elif", "do", "while", "until"})
+# Wrapper commands and the short options of theirs that take a separate value.
+WRAPPERS = {
+    "time": "",
+    "command": "",
+    "builtin": "",
+    "exec": "a",
+    "nohup": "",
+    "env": "uCS",
+    "sudo": "ugCDhprtT",
+    "doas": "uC",
+    "nice": "n",
+    "timeout": "sk",
+    "stdbuf": "ioe",
+    "xargs": "IdnPELsa",
+}
+GNU_PREFIXED = frozenset({"cp", "mv", "ln", "install", "tee", "truncate", "rm", "unlink", "shred", "dd", "sed"})
+
+
+def command_name(word: str) -> str:
+    name = os.path.basename(word.lstrip("\\"))
+    return name[1:] if name.startswith("g") and name[1:] in GNU_PREFIXED else name
+
+
+def skip_options(args: list[str], value_letters: str) -> list[str]:
+    i = 0
+    while i < len(args) and args[i].startswith("-") and args[i] != "-":
+        arg = args[i]
+        i += 1
+        if arg == "--":
+            break
+        if not arg.startswith("--") and arg[-1] in value_letters and i < len(args):
+            i += 1
+    return args[i:]
+
+
+def unwrap(words: list[str]) -> list[str]:
+    """Strips assignments, reserved words and wrappers down to the real argv."""
+    argv = list(words)
+    while argv:
+        name = command_name(argv[0])
+        if ASSIGNMENT.match(argv[0]) or argv[0] in RESERVED:
+            argv = argv[1:]
+        elif name == "mise" and argv[1:2] in (["exec"], ["x"]):
+            argv = argv[argv.index("--") + 1 :] if "--" in argv else []
+        elif name in WRAPPERS:
+            argv = skip_options(argv[1:], WRAPPERS[name])
+            argv = argv[1:] if name == "timeout" else argv
+        else:
+            return argv
+    return argv
+
+
+# --- option parsing -------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Spec:
+    """How one command's options read: which letters set a flag or take a value."""
+
+    short_flags: dict[str, str] = field(default_factory=dict)
+    short_values: str = ""  # letters whose value is attached or the next word
+    short_attached: str = ""  # letters whose optional value can only be attached
+    long_values: frozenset[str] = frozenset()
+    long_flags: tuple[tuple[str, str, int], ...] = ()  # (full name, flag, shortest prefix)
+
+
+def parse_args(args: list[str], spec: Spec) -> tuple[set[str], list[str], dict[str, str]]:
+    """Returns (flags set, positional operands, {option: value})."""
+    flags: set[str] = set()
+    operands: list[str] = []
+    values: dict[str, str] = {}
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        i += 1
+        if arg == "--":
+            operands += args[i:]
+            break
+        if arg.startswith("--"):
+            i += parse_long(arg, args[i:], spec, flags, values)
+        elif arg.startswith("-") and arg != "-":
+            i += parse_short(arg, args[i:], spec, flags, values)
+        else:
+            operands.append(arg)
+    return flags, operands, values
+
+
+def parse_long(arg: str, rest: list[str], spec: Spec, flags: set[str], values: dict[str, str]) -> int:
+    name, has_value, value = arg.partition("=")
+    for full, flag, shortest in spec.long_flags:
+        if len(name) >= shortest and full.startswith(name):
+            flags.add(flag)
+    if has_value:
+        values[name] = value
+        return 0
+    if name in spec.long_values and rest:
+        values[name] = rest[0]
+        return 1
+    return 0
+
+
+def parse_short(arg: str, rest: list[str], spec: Spec, flags: set[str], values: dict[str, str]) -> int:
+    for idx, letter in enumerate(arg[1:], start=2):
+        if letter in spec.short_flags:
+            flags.add(spec.short_flags[letter])
+        elif letter in spec.short_values:
+            attached = arg[idx:]
+            values["-" + letter] = attached or (rest[0] if rest else "")
+            return 0 if attached or not rest else 1
+        elif letter in spec.short_attached:
+            values["-" + letter] = arg[idx:]
+            return 0
+    return 0
+
+
+# --- git --------------------------------------------------------------------------
+
+GIT_GLOBAL_VALUES = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"})
+NO_VERIFY_FLAG = ("--no-verify", "no-verify", len("--no-ver"))
+COMMIT = Spec(
+    short_flags={"n": "n", "s": "signoff"},
+    short_values="mFCct",
+    short_attached="Su",
+    long_values=frozenset(
+        {
+            "--message",
+            "--file",
+            "--author",
+            "--date",
+            "--template",
+            "--reuse-message",
+            "--reedit-message",
+            "--fixup",
+            "--squash",
+            "--cleanup",
+            "--trailer",
+            "--pathspec-from-file",
+        }
+    ),
+    long_flags=(NO_VERIFY_FLAG, ("--signoff", "signoff", len("--si"))),
+)
+PUSH = Spec(
+    short_flags={"f": "force"},
+    short_values="o",
+    long_values=frozenset({"--repo", "--receive-pack", "--exec", "--push-option"}),
+    long_flags=(
+        NO_VERIFY_FLAG,
+        ("--force", "force", len("--for")),
+        ("--force-with-lease", "force", len("--for")),
+        ("--force-if-includes", "force", len("--for")),
+    ),
+)
+GIT_README_WRITERS = frozenset({"checkout", "restore", "rm", "mv"})
+
+
+def git_subcommand(args: list[str]) -> tuple[str | None, list[str]]:
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        i += 2 if args[i] in GIT_GLOBAL_VALUES else 1
+    return (args[i], args[i + 1 :]) if i < len(args) else (None, [])
+
+
+def check_git(args: list[str]) -> str | None:
+    sub, rest = git_subcommand(args)
+    if sub == "commit":
+        flags = parse_args(rest, COMMIT)[0]
+        reasons = {"no-verify": NO_VERIFY, "n": COMMIT_N, "signoff": SIGNOFF}
+        return next((reason for flag, reason in reasons.items() if flag in flags), None)
+    if sub == "push":
+        flags, operands, _ = parse_args(rest, PUSH)
+        if "no-verify" in flags:
+            return NO_VERIFY
+        return FORCE_PUSH if "force" in flags or any(op.startswith("+") for op in operands) else None
+    if sub in GIT_README_WRITERS:
+        return README if any(is_readme(op) for op in parse_args(rest, Spec())[1]) else None
+    return None
+
+
+# --- commands that write files ----------------------------------------------------
+
+COPY_SPECS = {
+    "cp": Spec(short_values="St", long_values=frozenset({"--suffix", "--target-directory"})),
+    "mv": Spec(short_values="St", long_values=frozenset({"--suffix", "--target-directory"})),
+    "ln": Spec(short_values="St", long_values=frozenset({"--suffix", "--target-directory"})),
+    "install": Spec(
+        short_values="gmoSt",
+        long_values=frozenset({"--group", "--mode", "--owner", "--suffix", "--target-directory", "--strip-program"}),
+    ),
+}
+# Every operand of these is written or removed.
+OPERAND_WRITERS = {
+    "tee": Spec(),
+    "truncate": Spec(short_values="sr", long_values=frozenset({"--size", "--reference"})),
+    "rm": Spec(),
+    "unlink": Spec(),
+    "shred": Spec(short_values="ns", long_values=frozenset({"--iterations", "--size"})),
+}
+# -i takes the rest of its word as a backup suffix (-i.bak), so it ends a cluster.
+SED = Spec(
+    short_values="efl",
+    short_attached="i",
+    long_values=frozenset({"--expression", "--file", "--line-length"}),
+    long_flags=(("--in-place", "in-place", len("--in")),),
+)
+PERL = Spec(short_values="eEIMm", short_attached="i0l")
+
+
+def copy_targets(name: str, args: list[str], ctx: Context) -> list[str]:
+    """The paths a cp/mv/ln/install command writes (and, for mv, removes)."""
+    _, operands, values = parse_args(args, COPY_SPECS[name])
+    target = values.get("-t", values.get("--target-directory"))
+    if target is not None:
+        written = [os.path.join(target, os.path.basename(op)) for op in operands]
+    elif len(operands) >= 2:
+        *sources, dest = operands
+        written = [os.path.join(dest, os.path.basename(s)) for s in sources] if ctx.is_dir(dest) else [dest]
+    else:
+        written = [os.path.basename(op) for op in operands] if name == "ln" else []
+    return written + (operands if name == "mv" else [])
+
+
+def check_sed(args: list[str]) -> str | None:
+    flags, operands, values = parse_args(args, SED)
+    in_place = "in-place" in flags or "-i" in values
+    files = operands if values.keys() & {"-e", "-f", "--expression", "--file"} else operands[1:]
+    return README if in_place and any(map(is_readme, files)) else None
+
+
+def check_perl(args: list[str]) -> str | None:
+    _, operands, values = parse_args(args, PERL)
+    files = operands if values.keys() & {"-e", "-E"} else operands[1:]
+    return README if "-i" in values and any(map(is_readme, files)) else None
+
+
+# --- mise and the generator ---------------------------------------------------------
+
+MISE_GLOBAL = Spec(short_values="CEj", long_values=frozenset({"--cd", "--env", "--jobs"}))
+GEN = Spec(
+    short_flags={"r": "--recursive", "v": "", "q": ""},
+    short_values="fot",
+    long_values=frozenset({"--output-format", "--output-dir", "--output", "--theme", "--ignore-dirs", "--config"}),
+    long_flags=(("--recursive", "--recursive", len("--recursive")),),
+)
+GO_BUILD_VALUES = frozenset(
+    {"-C", "-p", "-o", "-ldflags", "-gcflags", "-asmflags", "-tags", "-mod", "-modfile", "-overlay", "-pgo", "-exec"}
+)
+
+
+def check_mise(args: list[str]) -> str | None:
+    words = parse_args(args, MISE_GLOBAL)[1]
+    if words[:2] == ["tasks", "run"]:
+        words = ["run", *words[2:]]
+    if not words:
+        return None
+    tasks = words[1:] if words[0] in ("run", "r", "watch", "w") else words[:1]
+    return README if "readme" in tasks else None
+
+
+def check_program(args: list[str], ctx: Context) -> str | None:
+    """gh-action-readme's own argv: only `gen` writes files."""
+    operands = parse_args(args, GEN)[1]
+    if not operands or operands[0] != "gen":
+        return None
+    return check_gen(args[args.index("gen") + 1 :], ctx)
+
+
+def check_gen(args: list[str], ctx: Context) -> str | None:
+    flags, operands, values = parse_args(args, GEN)
+    output_format = values.get("-f", values.get("--output-format", "md"))
+    filename = values.get("--output") or ("README.md" if output_format == "md" else "")
+    if not is_readme(filename):
+        return None
+    target = ctx.resolve(operands[0] if operands else ".")
+    action_dir = os.path.dirname(target) if os.path.isfile(target) else target
+    output_dir = values.get("-o", values.get("--output-dir", "."))
+    base = action_dir if output_dir in ("", ".") else ctx.resolve(output_dir)
+    if ctx.is_root_readme(os.path.join(base, filename)):
+        return README
+    recursive_into_root = "--recursive" in flags and output_dir in ("", ".") and ctx.holds_root(action_dir)
+    return README if recursive_into_root else None
+
+
+def check_go(args: list[str], ctx: Context) -> str | None:
+    if args[:1] != ["run"]:
+        return None
+    i = 1
+    while i < len(args) and args[i].startswith("-"):
+        i += 2 if args[i] in GO_BUILD_VALUES else 1
+    if i < len(args) and args[i].endswith(".go"):
+        while i < len(args) and args[i].endswith(".go"):
+            i += 1
+    else:
+        i += 1
+    return check_program(args[i:], ctx)
+
+
+# --- dispatch -------------------------------------------------------------------------
+
+SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
+
+
+def check_shell(args: list[str], ctx: Context, depth: int) -> str | None:
+    """bash -c 'STRING': STRING is a command of its own."""
+    i, has_c = 0, False
+    while i < len(args) and args[i].startswith("-"):
+        has_c |= not args[i].startswith("--") and "c" in args[i][1:]
+        i += 2 if args[i] in ("-o", "-O", "+o", "+O") else 1
+    return check_text(args[i], Context(ctx.cwd, ctx.root), depth + 1) if has_c and i < len(args) else None
+
+
+def check_find(args: list[str], ctx: Context, depth: int) -> str | None:
+    """find ... -exec CMD ... ; runs CMD."""
+    for i, arg in enumerate(args):
+        if arg in ("-exec", "-execdir", "-ok", "-okdir"):
+            sub = args[i + 1 :]
+            end = next((j for j, word in enumerate(sub) if word in (";", "+")), len(sub))
+            reason = check_argv(sub[:end], ctx, depth)
+            if reason:
+                return reason
+    return None
+
+
+def check_argv(words: list[str], ctx: Context, depth: int) -> str | None:
+    argv = unwrap(words)
+    if not argv:
+        return None
+    name, args = command_name(argv[0]), argv[1:]
+    if name == "cd":
+        ctx.chdir(args[0] if args else "~")
+        return None
+    if name in COPY_SPECS:
+        return README if any(map(is_readme, copy_targets(name, args, ctx))) else None
+    if name in OPERAND_WRITERS:
+        return README if any(map(is_readme, parse_args(args, OPERAND_WRITERS[name])[1])) else None
+    if name == "dd":
+        return README if any(a.startswith("of=") and is_readme(a[3:]) for a in args) else None
+    return check_other(name, args, ctx, depth)
+
+
+def check_other(name: str, args: list[str], ctx: Context, depth: int) -> str | None:
+    handlers = {
+        "git": lambda: check_git(args),
+        "sed": lambda: check_sed(args),
+        "perl": lambda: check_perl(args),
+        "mise": lambda: check_mise(args),
+        "go": lambda: check_go(args, ctx),
+        "gh-action-readme": lambda: check_program(args, ctx),
+        "find": lambda: check_find(args, ctx, depth),
+        "eval": lambda: check_text(" ".join(args), Context(ctx.cwd, ctx.root), depth + 1),
+    }
+    if name in SHELLS:
+        return check_shell(args, ctx, depth)
+    handler = handlers.get(name)
+    return handler() if handler else None
+
+
+def check_text(text: str, ctx: Context, depth: int = 0) -> str | None:
+    if depth > MAX_DEPTH:
+        return None
+    lexer = Lexer(text).run()
+    for words, redirects in simple_commands(lexer.tokens):
+        if any(">" in op and is_readme(target) for op, target in redirects):
+            return README
+        reason = check_argv(words, ctx, depth)
+        if reason:
+            return reason
+    for body in lexer.substitutions:
+        reason = check_text(body, Context(ctx.cwd, ctx.root), depth + 1)
+        if reason:
+            return reason
+    return None
+
+
+def main() -> int:
+    payload = json.load(sys.stdin)
+    command = payload.get("tool_input", {}).get("command", "")
+    if not command:
+        return 0
+    cwd = payload.get("cwd") or os.getcwd()
+    try:
+        reason = check_text(command, Context(os.path.realpath(cwd), repo_root(cwd)))
+    except ValueError as err:
+        reason = f"the command could not be parsed ({err}); fix its quoting."
+    if reason:
+        print(f"BLOCKED: {reason}")
+        return BLOCKED_EXIT
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
