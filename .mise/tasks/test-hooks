@@ -1,6 +1,32 @@
 #!/usr/bin/env bash
 #MISE description="Test the guard that checks Claude Code's Bash commands"
-# -B: no __pycache__ in the checkout, as when the hooks themselves run.
 set -euo pipefail
 
+# -B: no __pycache__ in the checkout, as when the hooks themselves run.
 python3 -B .claude/hooks/test_dangerous_guard.py
+
+# The guard script: its exit status (0 allows, 2 blocks) and the checks it makes in bash.
+failures=0
+expect() {
+	local want="$1" payload="$2" got=0 message
+	message=$(.claude/hooks/pre-bash-dangerous-guard.sh <<<"$payload" 2>&1) || got=$?
+	if [[ $got -ne $want || ($want -eq 2 && $message != *BLOCKED:*) ]]; then
+		echo "FAIL: exit ${got}, want ${want}: ${payload}: ${message}" >&2
+		failures=$((failures + 1))
+	fi
+}
+expect_command() { expect "$1" "{\"tool_input\": {\"command\": \"$2\"}}"; }
+
+expect_command 0 "git status"
+expect_command 2 "cp x README.md"
+expect_command 2 "git -c core.hooksPath=/dev/null commit -m x"
+expect_command 2 "git commit -m x --trailer 'Co-authored-by: a <b@c>'"
+expect_command 2 "echo x > .env"
+expect_command 2 "rm -rf /"
+expect_command 2 "find / -delete"
+expect 2 "not json"
+
+if ((failures > 0)); then
+	exit 1
+fi
+echo "guard script: OK"

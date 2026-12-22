@@ -1,8 +1,8 @@
-"""Tests for pre-bash-dangerous-guard.sh and its scanner. Run with `mise run test-hooks`.
+"""Tests for bash_command_scan.py, the scanner of pre-bash-dangerous-guard.sh.
 
-Every command below is checked by the scanner in this process, from the root of a scratch
-repository named repo, in which sub/alias is a symlink to README.md. The checks the guard
-makes in bash run the guard itself, in GuardScriptTest.
+Run with `mise run test-hooks`, which also tests the guard script itself. Every command
+below is checked from the root of a scratch repository named repo, in which sub/alias is
+a symlink to README.md.
 """
 
 from __future__ import annotations
@@ -11,15 +11,12 @@ import contextlib
 import io
 import json
 import os
-import subprocess
 import tempfile
 import time
 import unittest
 from unittest import mock
 
 import bash_command_scan
-
-GUARD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pre-bash-dangerous-guard.sh")
 
 ALLOWED = [
     # unrelated or read-only commands
@@ -367,14 +364,6 @@ SLOW = [  # each of these once took quadratic time or worse
     "echo $(printf '%s' \" case " + "$'x'" * 26 + ' nope")',
 ]
 
-GUARD_BLOCKED = [  # by the checks the guard makes in bash
-    "git -c core.hooksPath=/dev/null commit -m x",
-    'git commit -m x --trailer "Co-authored-by: a <b@c>"',
-    "echo x > .env",
-    "rm -rf /",
-    "find / -delete",
-]
-
 
 def scan(command: str, cwd: str) -> str:
     """What the scanner prints for a command: "" if allowed, else BLOCKED: and the reason."""
@@ -434,22 +423,6 @@ class ScanTest(unittest.TestCase):
 
     def test_no_command(self) -> None:
         self.assertEqual(scan("", self.repo), "")
-
-
-class GuardScriptTest(unittest.TestCase):
-    def guard(self, payload: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(["bash", GUARD], input=payload, capture_output=True, text=True, check=False)
-
-    def test_exit_status(self) -> None:
-        cases = [("git status", 0), ("cp x README.md", 2), *((command, 2) for command in GUARD_BLOCKED)]
-        for command, status in cases:
-            with self.subTest(command=command):
-                result = self.guard(json.dumps({"tool_input": {"command": command}, "cwd": os.getcwd()}))
-                self.assertEqual(result.returncode, status, result.stderr)
-                self.assertEqual("BLOCKED: " in result.stderr, status == 2, result.stderr)
-
-    def test_malformed_payload_is_blocked(self) -> None:
-        self.assertEqual(self.guard("not json").returncode, 2)
 
 
 if __name__ == "__main__":
