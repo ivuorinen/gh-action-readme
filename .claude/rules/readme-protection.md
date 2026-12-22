@@ -6,6 +6,10 @@ Edit/Write tool call or a Bash command (redirection, `cp`, `mv`, `tee`,
 `gh-action-readme gen` / `go run . gen` that writes the root README). The
 name match is case-insensitive. Reading it (`cp README.md /tmp/x`) is fine.
 
+Never create a link to a README.md (`ln`, `cp -s`, `cp -l`): a write through
+the link writes the README. After a `cd`, give `gen` a path other than `.` or
+`..`, or an absolute `--output`, since the guard does not follow the `cd`.
+
 For testing generation output, always write to `/tmp/` or `testdata/`.
 
 Enforced by `.claude/hooks/pre-readme-guard.sh` (Edit/Write) and

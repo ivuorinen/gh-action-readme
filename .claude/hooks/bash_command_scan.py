@@ -10,8 +10,8 @@ comments, line continuations and here-documents are understood; the text of a
 command substitution ($(...) or backticks) outside single quotes, of a process
 substitution (<(...) or >(...)) outside quotes, and of an unquoted
 here-document, is checked as a command of its own, since the shell runs it.
-A function definition or a coproc is refused: its commands run elsewhere than
-where they are written (see runs_elsewhere).
+The directory a command runs in is not worked out: after a cd, a path is judged
+by its name (see Context).
 
 Enforces:
     git-conduct.md: no --no-verify or `git commit -n`, no force-push.
@@ -26,20 +26,19 @@ other status is a failure, which the guard also turns into a block.
 
 from __future__ import annotations
 
-import bisect
+import functools
+import itertools
 import json
 import os
 import re
 import sys
-from dataclasses import dataclass, field
-from typing import NamedTuple
+from dataclasses import dataclass, field, replace
 
-from bash_lexer import RESERVED, Command, Lexer, after_time, simple_commands
+from bash_lexer import RESERVED, Command, Lexer, simple_commands
 
 BLOCKED_EXIT = 3
 MAX_DEPTH = 5
 TOO_DEEP = f"commands nested more than {MAX_DEPTH} deep"
-DEFERRED = "a function definition or coproc is not read; run its commands directly"
 
 NO_VERIFY = "--no-verify skips required git hooks (git-conduct.md). Fix the underlying hook failure instead."
 COMMIT_N = "git commit -n skips required git hooks (git-conduct.md). Fix the underlying hook failure instead."
@@ -48,41 +47,62 @@ SIGNOFF = "-s/--signoff generates a Signed-off-by trailer (no-commit-bylines.md)
 README = "README.md is protected (readme-protection.md). Do not write it from Bash; use /tmp/ or testdata/."
 
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+MOVES = re.compile(r"\b(?:cd|chdir|pushd|popd)\b|^-C")  # a word that can change the directory, as in `env -C ..`
 
 
 # --- context ------------------------------------------------------------------
 
 
-@dataclass
+@dataclass(frozen=True)
 class Context:
+    """Where a command line starts. Following each cd in it would take a shell, so once
+    moves is set, a relative path that could lead somewhere protected counts as doing so."""
+
     cwd: str
     root: str | None
+    moves: bool = False  # whether the line can change the directory
 
     def resolve(self, path: str) -> str:
         return os.path.realpath(os.path.join(self.cwd, os.path.expanduser(path)))
 
     def is_dir(self, path: str) -> bool:
-        return path.endswith("/") or path in (".", "..") or os.path.isdir(self.resolve(path))
-
-    def chdir(self, path: str) -> None:
-        if path != "-":
-            self.cwd = self.resolve(path)
+        return path.endswith("/") or os.path.isdir(self.resolve(path)) or self.reaches_root(path)
 
     def writes_readme(self, path: str) -> bool:
-        """Whether writing path writes a README.md: cp, tee and > follow a symlink to one.
-        rm, mv and ln replace the link instead, so for them this errs toward blocking."""
-        return is_readme(path) or is_readme(self.resolve(path))
+        """Whether writing path writes a README.md: cp, tee and > follow a symlink to one, and
+        a relative path with the name of one counts in any directory. rm, mv and ln replace
+        the link instead, so for them this errs toward blocking."""
+        if is_readme(path) or is_readme(self.resolve(path)):
+            return True
+        return self.root is not None and is_relative(path) and os.path.basename(path).lower() in readme_links(self.root)
 
-    def is_root_readme(self, path: str) -> bool:
-        resolved = self.resolve(path)
-        return self.root is not None and is_readme(resolved) and os.path.dirname(resolved) == self.root
-
-    def holds_root(self, directory: str) -> bool:
-        """Whether the repository root is directory or inside it."""
+    def reaches_root(self, directory: str, inside: bool = False) -> bool:
+        """Whether directory is the repository root or, with inside, holds it. After a cd,
+        a relative one can be where its last part is ., .. or the name of such a directory."""
         if self.root is None:
             return False
+        if self.moves and is_relative(directory):
+            names = self.root.split("/") if inside else [os.path.basename(self.root)]
+            if os.path.basename(directory.rstrip("/")) in ("", ".", "..", *names):
+                return True
         resolved = self.resolve(directory)
-        return self.root == resolved or self.root.startswith(resolved.rstrip("/") + "/")
+        return self.root == resolved or (inside and self.root.startswith(resolved.rstrip("/") + "/"))
+
+    def writes_root_readme(self, path: str) -> bool:
+        """Whether path, which names a README.md, is the one in the repository root."""
+        return self.reaches_root(os.path.dirname(path)) or os.path.dirname(self.resolve(path)) == self.root
+
+
+@functools.cache
+def readme_links(root: str) -> frozenset[str]:
+    """The names, in lower case, of the symlinks under root that lead to a README.md."""
+    paths = (os.path.join(parent, name) for parent, _, names in os.walk(root) for name in names)
+    links = (path for path in paths if os.path.islink(path) and is_readme(os.path.realpath(path)))
+    return frozenset(os.path.basename(path).lower() for path in links)
+
+
+def is_relative(path: str) -> bool:
+    return not os.path.isabs(os.path.expanduser(path))
 
 
 def is_readme(path: str) -> bool:
@@ -104,6 +124,7 @@ def repo_root(cwd: str) -> str | None:
 
 # Commands that run a command taken from their arguments; see check_wrapped.
 WRAPPERS = frozenset("time command builtin exec nohup env sudo doas nice timeout stdbuf xargs".split())
+WRAPPERS |= {"coproc", "function"}  # their first command can follow a name and a {
 SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
 GNU_PREFIXED = frozenset({"cp", "mv", "ln", "install", "tee", "truncate", "rm", "unlink", "shred", "dd", "sed"})
 
@@ -113,20 +134,12 @@ def command_name(word: str) -> str:
     return name[1:] if name.startswith("g") and name[1:] in GNU_PREFIXED else name
 
 
-def unwrap_index(words: list[str], i: int = 0) -> int:
-    """The index after the assignments and reserved words that start at i."""
+def unwrap(words: list[str]) -> list[str]:
+    """Strips the leading assignments and reserved words."""
+    i = 0
     while i < len(words) and (ASSIGNMENT.match(words[i]) or words[i] in RESERVED):
         i += 1
-    return i
-
-
-def name_index(words: list[str]) -> int:
-    """Where a command's name is: after its assignments, reserved words and `time` prefixes,
-    so the `coproc` of `time ! coproc cd sub` is seen as one of the words before it."""
-    i = unwrap_index(words)
-    while words[i : i + 1] == ["time"]:
-        i = unwrap_index(words, after_time(words, i))
-    return i
+    return words[i:]
 
 
 def wrapped(name: str, args: list[str]) -> list[str] | None:
@@ -277,11 +290,16 @@ def check_push(args: list[str]) -> str | None:
 
 # --- commands that write files ----------------------------------------------------
 
-COPY = Spec(short_values="St", long_values=longs("suffix target-directory"))
+COPY = Spec(
+    short_flags={"l": "link", "s": "link"},
+    short_values="St",
+    long_values=longs("suffix target-directory"),
+    long_flags=(("--link", "link", len("--l")), ("--symbolic-link", "link", len("--sy"))),
+)
 INSTALL = Spec(short_values="gmoSt", long_values=longs("group mode owner suffix target-directory strip-program"))
 COPY_SPECS = {"cp": COPY, "mv": COPY, "ln": COPY, "install": INSTALL}
 # Every operand of these is written or removed.
-OPERAND_WRITERS = {"tee": Spec(), "rm": Spec(), "unlink": Spec()}
+OPERAND_WRITERS = {"tee": Spec(), "rm": Spec(), "unlink": Spec(), "link": Spec()}
 OPERAND_WRITERS |= {"truncate": Spec(short_values="sr", long_values=longs("size reference"))}
 OPERAND_WRITERS |= {"shred": Spec(short_values="ns", long_values=longs("iterations size"))}
 # -i takes the rest of its word as a backup suffix (-i.bak), so it ends a cluster.
@@ -295,8 +313,9 @@ PERL = Spec(short_values="eEIMm", short_attached="i0l")
 
 
 def copy_targets(name: str, args: list[str], ctx: Context) -> list[str]:
-    """The paths a cp/mv/ln/install command writes (and, for mv, removes)."""
-    _, operands, values = parse_args(args, COPY_SPECS[name])
+    """The paths a cp/mv/ln/install command writes, with those mv removes and those a new
+    link leads to, since a write through the link writes them."""
+    flags, operands, values = parse_args(args, COPY_SPECS[name])
     target = values.get("-t", values.get("--target-directory"))
     if target is not None:
         written = [os.path.join(target, os.path.basename(op)) for op in operands]
@@ -305,7 +324,7 @@ def copy_targets(name: str, args: list[str], ctx: Context) -> list[str]:
         written = [os.path.join(dest, os.path.basename(s)) for s in sources] if ctx.is_dir(dest) else [dest]
     else:
         written = [os.path.basename(op) for op in operands] if name == "ln" else []
-    return written + (operands if name == "mv" else [])
+    return written + (operands if name in ("mv", "ln") or "link" in flags else [])
 
 
 def check_sed(args: list[str]) -> str | None:
@@ -356,20 +375,26 @@ def gen_filename(values: dict[str, str]) -> str:
     return values.get("--output") or ("README.md" if output_format == "md" else "")
 
 
+def gen_source(operands: list[str], ctx: Context) -> str:
+    """The directory of the action gen reads, where it writes unless told otherwise."""
+    target = operands[0] if operands else "."
+    is_file = target.endswith((".yml", ".yaml")) or os.path.isfile(ctx.resolve(target))
+    return os.path.dirname(target) if is_file else target
+
+
 def check_gen(args: list[str], ctx: Context) -> str | None:
     flags, operands, values = parse_args(args, GEN)
     filename = gen_filename(values)
     if not is_readme(filename):
-        return None
+        return README if ctx.writes_readme(filename) else None
     output_dir = values.get("-o", values.get("--output-dir", "."))
     if output_dir not in ("", "."):  # every README lands in output_dir
-        return README if ctx.is_root_readme(os.path.join(ctx.resolve(output_dir), filename)) else None
-    target = ctx.resolve(operands[0] if operands else ".")
-    action_dir = os.path.dirname(target) if os.path.isfile(target) else target
-    if ctx.is_root_readme(os.path.join(action_dir, filename)):
+        return README if ctx.writes_root_readme(os.path.join(output_dir, filename)) else None
+    action_dir = gen_source(operands, ctx)
+    if ctx.writes_root_readme(os.path.join(action_dir, filename)):
         return README
     # With -r, a README goes next to every action under action_dir.
-    return README if "--recursive" in flags and ctx.holds_root(action_dir) else None
+    return README if "--recursive" in flags and ctx.reaches_root(action_dir, inside=True) else None
 
 
 def check_go(args: list[str], ctx: Context) -> str | None:
@@ -411,7 +436,7 @@ def check_shell(args: list[str], ctx: Context, depth: int) -> str | None:
         has_c |= not args[i].startswith("--") and "c" in args[i][1:]
         i += option_words(args[i])
     i += i < len(args) and args[i] in END_OF_OPTIONS
-    return check_text(args[i], Context(ctx.cwd, ctx.root), depth + 1) if has_c and i < len(args) else None
+    return check_text(args[i], ctx, depth + 1) if has_c and i < len(args) else None
 
 
 def check_find(args: list[str], ctx: Context, depth: int) -> str | None:
@@ -430,9 +455,8 @@ def check_dd(args: list[str], ctx: Context) -> str | None:
     return README if any(arg.startswith("of=") and ctx.writes_readme(arg[3:]) for arg in args) else None
 
 
-# name -> check(args, ctx, depth). cd only moves ctx, against which later paths resolve.
+# name -> check(args, ctx, depth)
 HANDLERS = {
-    "cd": lambda args, ctx, _depth: ctx.chdir(args[0] if args else "~"),
     "dd": lambda args, ctx, _depth: check_dd(args, ctx),
     "git": lambda args, _ctx, _depth: check_git(args),
     "sed": lambda args, _ctx, _depth: check_sed(args),
@@ -441,7 +465,7 @@ HANDLERS = {
     "go": lambda args, ctx, _depth: check_go(args, ctx),
     "gh-action-readme": lambda args, ctx, _depth: check_program(args, ctx),
     "find": check_find,
-    "eval": lambda args, ctx, depth: check_text(" ".join(args), Context(ctx.cwd, ctx.root), depth + 1),
+    "eval": lambda args, ctx, depth: check_text(" ".join(args), ctx, depth + 1),
 }
 HANDLERS |= dict.fromkeys(SHELLS, check_shell)
 CHECKED = frozenset({*HANDLERS, *COPY_SPECS, *OPERAND_WRITERS, *WRAPPERS})
@@ -475,20 +499,20 @@ def check_wrapped(wrapper: str, args: list[str], ctx: Context, depth: int) -> st
     if depth >= MAX_DEPTH:
         raise ValueError(TOO_DEEP)
     for line in command_lines(wrapper, args):
-        reason = check_text(line, Context(ctx.cwd, ctx.root), depth + 1)
+        reason = check_text(line, ctx, depth + 1)
         if reason:
             return reason
     for i, word in enumerate(args):
         name = command_name(word)
         if name in CHECKED:
-            reason = check_argv(args[i:], Context(ctx.cwd, ctx.root), depth + 1)
+            reason = check_argv(args[i:], ctx, depth + 1)
             if reason or wrapped(name, args[i + 1 :]) is not None:  # a wrapper's check covered every later word
                 return reason
     return None
 
 
 def check_argv(words: list[str], ctx: Context, depth: int) -> str | None:
-    argv = words[unwrap_index(words) :]
+    argv = unwrap(words)
     if not argv:
         return None
     name, args = command_name(argv[0]), argv[1:]
@@ -503,127 +527,22 @@ def check_argv(words: list[str], ctx: Context, depth: int) -> str | None:
     return handler(args, ctx, depth) if handler else None
 
 
-LEAVES = re.compile(r"\|(?!\|)|&(?!&)")  # an operator after a command: | out of it, or & to background it
-
-
-class Scope(NamedTuple):
-    """A group or subshell that is open."""
-
-    opener: str  # the { or ( that opened it
-    cwd: str  # the directory it began in
-    apart: bool  # whether it runs in a subshell
-    parens: int  # how many ( are open, this one included
-
-
-def open_scopes(scopes: list[Scope], opener: str) -> int:
-    """How many of the open scopes opener began."""
-    parens = scopes[-1].parens if scopes else 0
-    return parens if opener == "(" else len(scopes) - parens
-
-
-def piped_into(before: str, end: int) -> bool:
-    """Whether the operators in before[:end] end in | or |&, not ||, so what follows is piped into."""
-    while end and before[end - 1] == "\n":
-        end -= 1
-    return before.endswith(("|", "|&"), 0, end) and not before.endswith(("||", "||&"), 0, end)
-
-
-def check_command(command: Command, ctx: Context, depth: int, opened_in: set[str]) -> str | None:
-    """Its redirects open in each directory of opened_in. A command that a pipe touches,
-    or that runs in the background, runs in a subshell of its own, so a cd in it does not
-    move the commands after it."""
-    cwd = ctx.cwd
-    writes = (
-        Context(where, ctx.root).writes_readme(target)
-        for op, target in command.redirects
-        if ">" in op
-        for where in opened_in
-    )
-    if any(writes):
+def check_command(command: Command, ctx: Context, depth: int) -> str | None:
+    if any(">" in op and ctx.writes_readme(target) for op, target in command.redirects):
         return README
-    reason = check_argv(command.words, ctx, depth)
-    if piped_into(command.before, len(command.before)) or LEAVES.match(command.after):
-        ctx.cwd = cwd
-    return reason
-
-
-def close_scope(opener: str, ctx: Context, scopes: list[Scope], leaves: bool = False) -> None:
-    """Closes the innermost scope opener began, and any left open inside it. The directory
-    returns to where it began if it ran apart, or if it is piped out or backgrounded."""
-    if not open_scopes(scopes, opener):
-        return
-    scope = scopes.pop()
-    while scope.opener != opener:
-        scope = scopes.pop()
-    if scope.apart or leaves:
-        ctx.cwd = scope.cwd
-
-
-def enter_scopes(command: Command, ctx: Context, scopes: list[Scope]) -> None:
-    """Each ( before a command opens a subshell and each ) closes one. Each { opens a
-    group, which is a subshell too when piped into, and each literal } a command starts
-    with closes one: a cd inside lasts until then. A case inside ( ... ) is refused,
-    since its pattern's ) would read as the subshell's end; the lexer's opens_case also
-    sees the case of `(time case ...`."""
-    for i, char in enumerate(command.before):
-        if char in "({":
-            subshell = char == "("
-            parens = open_scopes(scopes, "(") + subshell
-            scopes.append(Scope(char, ctx.cwd, subshell or piped_into(command.before, i), parens))
-        elif char == ")":
-            close_scope("(", ctx, scopes)
-    for _ in range(command.closers.count("}")):
-        close_scope("{", ctx, scopes, bool(LEAVES.match(command.after)))
-    if command.opens_case and open_scopes(scopes, "("):
-        raise ValueError("a case inside ( ... ) is not read; run it outside the subshell")
-
-
-def runs_elsewhere(command: Command, previous: Command | None) -> bool:
-    """Whether command begins a function definition or a coproc. A function's body runs
-    where the function is called, and a coproc in a subshell of its own, so after
-    `f() { cd sub; }` or `coproc cd sub` bash is still where it was, while reading the cd
-    in place would check the paths after it in sub. A body can be any compound command,
-    as in `f() if ...; fi`, and where one ends is not read, so neither is followed. The
-    ( ) of `a=()` follows an assignment, and assigns an empty array instead."""
-    start = name_index(command.words)
-    array = any(word.endswith("=") for word in (previous.words[-1:] if previous else []))
-    named = command.words[start : start + 1] == ["function"]
-    return named or "coproc" in command.words[:start] or (command.before.startswith("()") and not array)
-
-
-def check_bodies(bodies: list[tuple[int, str]], ctx: Context, depth: int) -> str | None:
-    """Checks each substitution body as a command line of its own, run from ctx's directory."""
-    for _, body in bodies:
-        reason = check_text(body, Context(ctx.cwd, ctx.root), depth + 1)
-        if reason:
-            return reason
-    return None
+    return check_argv(command.words, ctx, depth)
 
 
 def check_text(text: str, ctx: Context, depth: int = 0) -> str | None:
     if depth > MAX_DEPTH:  # fail closed rather than leave a nested command unchecked
         raise ValueError(TOO_DEEP)
     lexer = Lexer(text).run()
-    bodies = sorted(lexer.substitutions, key=lambda sub: sub[0])
     commands = simple_commands(lexer.tokens)
-    if any(map(runs_elsewhere, commands, [None, *commands])):
-        raise ValueError(DEFERRED)
-    done, scopes, visited = 0, [], {ctx.cwd}
-    for command in commands:
-        enter_scopes(command, ctx, scopes)
-        # Bash opens the redirects of `} > f`, `fi > f` or `done > f` before the body runs,
-        # in the directory the compound command began in. That is one this line has been
-        # in, so those redirects are checked in each, which errs toward blocking.
-        opened_in = visited if command.closers else {ctx.cwd}
-        # A command's substitutions run just before it, in the directory it runs in,
-        # so they are checked before a cd in it, or in an earlier command, moves ctx.
-        due = bisect.bisect_right(bodies, command.end, key=lambda sub: sub[0])
-        reason = check_bodies(bodies[done:due], ctx, depth) or check_command(command, ctx, depth, opened_in)
-        if reason:
-            return reason
-        done = due
-        visited.add(ctx.cwd)
-    return check_bodies(bodies[done:], ctx, depth)
+    if any(MOVES.search(word) for command in commands for word in command.words):
+        ctx = replace(ctx, moves=True)
+    bodies = (check_text(body, ctx, depth + 1) for body in lexer.substitutions)
+    reasons = itertools.chain(bodies, (check_command(command, ctx, depth) for command in commands))
+    return next(filter(None, reasons), None)
 
 
 def main() -> int:
