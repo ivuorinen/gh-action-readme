@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+#MISE description="Test the guard that checks Claude Code's Bash commands"
+# -B: no __pycache__ in the checkout, as when the hooks themselves run.
+set -euo pipefail
+
+python3 -B .claude/hooks/test_dangerous_guard.py

@@ -138,3 +138,6 @@ jobs:
         run: mise run lint
         env:
           SKIP: golangci-lint
+
+      - name: Test the Claude Code Bash guard
+        run: mise run test-hooks # in this job because it already installs python

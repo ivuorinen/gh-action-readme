@@ -117,6 +117,9 @@ go test -v ./...
 
 # Race condition detection
 mise run test-race
+
+# The Claude Code Bash guard in .claude/hooks (Python, not part of `mise run test`)
+mise run test-hooks
 ```
 
 With mise activated in your shell, `go` is the version pinned for this repository; otherwise prefix the `go` commands
@@ -179,6 +182,7 @@ mise run test             # Run all tests
 mise run test-race        # Run all tests under the race detector
 mise run test-property    # Run only the property-based tests, verbosely
 mise run test-mutation    # Run gremlins mutation tests
+mise run test-hooks       # Test the guard that checks Claude Code's Bash commands
 mise run coverage         # Run tests with coverage
 mise run coverage-check   # Fail below the coverage threshold
 
