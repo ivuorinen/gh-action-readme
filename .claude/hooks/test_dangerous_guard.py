@@ -1,8 +1,9 @@
 """Tests for bash_command_scan.py, the scanner of pre-bash-dangerous-guard.sh.
 
 Run with `mise run test-hooks`, which also tests the guard script itself. Every command
-below is checked from the root of a scratch repository named repo, in which sub/alias is
-a symlink to README.md.
+below is checked from the root of a scratch repository named repo. In it, sub/alias is a
+symlink to README.md and sub/shortcut one to the root. Beside it, work/mirror is another
+symlink to that README.md.
 """
 
 from __future__ import annotations
@@ -84,6 +85,8 @@ ALLOWED = [
     "function f { echo ok; }; f",
     "coproc cat",
     "coproc reader { cat; }",
+    "f() { ps | awk '{print $1}'; }; f",
+    'a=(); echo "$1"',
     "a=(); a+=(x); declare -a b=(); echo ok",
     "case x in x) echo ok;; esac",
     "(case x in x) echo ok;; esac)",
@@ -110,7 +113,13 @@ ALLOWED = [
     "cp README.md /tmp/alias",
     "cd sub && echo x > /tmp/alias",
     "cd sub && cp README.md README.bak",
+    # a recursive copy that is not onto the root
+    "cp -r out docs",
+    "cp -r docs .",
+    "cp -a out/. /tmp/x",
+    "cd /tmp && cp -r docs/. /tmp/x",
     # gen into another directory, or to another file
+    "gh-action-readme gen samples.yml",
     "go run . gen testdata/example-action/",
     "go run . gen testdata/example-action/action.yml",
     "go run . gen testdata/example-action --output example-README.md",
@@ -311,6 +320,36 @@ BLOCKED = [
     "f() { cd sub; }; f; echo x > alias",
     "true | { cd sub; echo x > alias; }",
     "cd sub; { cd ..; echo x; } > alias",
+    # one outside the repository, from a directory the line names
+    "cd ../work; echo x > mirror",
+    "cd ..; cd work; echo x > mirror",
+    "cd -P ../work && echo x > mirror",
+    "pushd ../work; tee mirror",
+    "eval 'cd ../work'; echo x > mirror",
+    "env -C ../work tee mirror",
+    # a symlink to the root, as a directory
+    "cp /tmp/README.md sub/shortcut",
+    "cd sub; cp /tmp/README.md shortcut",
+    'cd "$D"; cp /tmp/README.md shortcut',
+    "cd sub; gh-action-readme gen ../testdata -o shortcut",
+    # a directory copied onto the root: it can hold a README.md, or get one on the same line
+    "cp -r out/. .",
+    "cp -R out/. ./",
+    "cp -rT out .",
+    "cp --recursive --no-target-directory out .",
+    "cp -a out/. sub/..",
+    "cd sub; cp -a ../out/. ..",
+    'cp -r "$SRC/." .',
+    "gh-action-readme gen docs; cp -r docs/. .",
+    # a function's arguments
+    'f() { cp x "$1"; }; f README.md',
+    'f ( ) { cp x "$1"; }; f README.md',
+    'function f { cp x "${1}"; }; f README.md',
+    'f() { git "$@"; }; f push --force',
+    "f() { $*; }; f git push --force",
+    'f() { x=$(cp x "$1"); }; f README.md',
+    'f() { bash -c "cp x $1"; }; f README.md',
+    'f() { eval "cp x \\$1"; }; f README.md',
     # a new link to README.md, which a later write could go through
     "ln -s README.md x; echo y > x",
     "ln README.md x",
@@ -338,6 +377,8 @@ BLOCKED = [
     "cd testdata/example-action && gh-action-readme gen",
     "cd sub; gh-action-readme gen ..",
     "cd sub; gh-action-readme gen ../action.yml",
+    "cd sub; gh-action-readme gen ../ACTION.YML",
+    'cd "$D"; gh-action-readme gen ../ACTION.YAML',
     "cd sub; gh-action-readme gen --output ../README.md",
     "cd sub; gh-action-readme gen testdata -o ../",
     "cd ..; gh-action-readme gen repo",
@@ -379,12 +420,14 @@ class ScanTest(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.scratch = os.path.realpath(scratch.name)
         self.repo = os.path.join(self.scratch, "repo")
-        for path in (".git", "sub", "docs", "testdata/example-action"):
+        for path in (".git", "sub", "docs", "samples.yml", "testdata/example-action", "../work"):
             os.makedirs(os.path.join(self.repo, path))
-        for path in ("README.md", "action.yml", "testdata/example-action/action.yml"):
+        for path in ("README.md", "action.yml", "ACTION.YML", "testdata/example-action/action.yml"):
             with open(os.path.join(self.repo, path), "w", encoding="utf-8"):
                 pass
         os.symlink("../README.md", os.path.join(self.repo, "sub", "alias"))
+        os.symlink("..", os.path.join(self.repo, "sub", "shortcut"))
+        os.symlink("../repo/README.md", os.path.join(self.scratch, "work", "mirror"))
 
     def test_allowed(self) -> None:
         for command in ALLOWED:

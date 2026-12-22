@@ -9,6 +9,7 @@ A construct this lexer cannot read raises ValueError, which the caller blocks on
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 OP_CHARS = frozenset(";&|()<>")
@@ -16,6 +17,7 @@ SPACE = frozenset(" \t\r")
 # Words that can come before a command's name in the same simple command.
 RESERVED = frozenset({"{", "}", "!", "if", "then", "else", "elif", "do", "while", "until"})
 BEFORE_NAME = RESERVED | {"time", "-p", "--"}  # bash's `time` keyword takes -p and --
+POSITIONAL = re.compile(r"\$\{?!?[1-9@*]")  # $1, ${1}, $@ and the like
 
 
 # --- lexing -------------------------------------------------------------------
@@ -48,6 +50,7 @@ class Lexer:
     heredocs: list[tuple[str, bool, bool]] = field(default_factory=list)  # (delimiter, strips tabs, quoted)
     closing: bool = False  # reads the body of a $(, <( or >(, and stops after the ) that ends it
     depth: int = 0  # the ( operators read so far, less the ); below 0 once closing's ) is read
+    positional: bool = False  # whether a word expands $1, $@ or the like; awk's '{print $1}' does not
 
     def run(self) -> Lexer:
         while self.pos < len(self.text) and not (self.closing and self.depth < 0):
@@ -182,6 +185,7 @@ class Lexer:
     def substitution(self, char: str) -> bool:
         """Captures $(...) or `...` at pos; returns False if there is none."""
         if char == "$" and not self.text.startswith("$(", self.pos):
+            self.positional |= POSITIONAL.match(self.text, self.pos) is not None
             return False
         body, self.pos = capture_substitution(self.text, self.pos)
         self.substitutions.append(body)
@@ -265,3 +269,12 @@ def simple_commands(tokens: list[Token]) -> list[Command]:
             words, redirects = [], []
     commands.append(Command.of(words, redirects))
     return [command for command in commands if command.words or command.redirects]
+
+
+def defines_function(tokens: list[Token], commands: list[Command]) -> bool:
+    """Whether these are the tokens and commands of a line that defines a function. The
+    () of `a=()` follows an assignment, and is an empty array instead."""
+    text = [token.text if token.kind == "op" else "" for token in tokens]
+    after_word = (n for n, token in enumerate(tokens) if token.kind == "word" and not token.text.endswith("="))
+    parens = any("".join(text[n + 1 : n + 3]).startswith("()") for n in after_word)
+    return parens or any(command.keyword == "function" for command in commands)

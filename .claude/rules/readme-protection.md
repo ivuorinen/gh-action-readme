@@ -7,8 +7,9 @@ Edit/Write tool call or a Bash command (redirection, `cp`, `mv`, `tee`,
 name match is case-insensitive. Reading it (`cp README.md /tmp/x`) is fine.
 
 Never create a link to a README.md (`ln`, `cp -s`, `cp -l`): a write through
-the link writes the README. After a `cd`, give `gen` a path other than `.` or
-`..`, or an absolute `--output`, since the guard does not follow the `cd`.
+the link writes the README. After a `cd`, give `gen` or `cp -r DIR/.` a
+destination other than `.` or `..`, or an absolute one, since the guard does
+not follow the `cd`. In a function, write the arguments out: `$1` is refused.
 
 For testing generation output, always write to `/tmp/` or `testdata/`.
 

@@ -10,8 +10,8 @@ comments, line continuations and here-documents are understood; the text of a
 command substitution ($(...) or backticks) outside single quotes, of a process
 substitution (<(...) or >(...)) outside quotes, and of an unquoted
 here-document, is checked as a command of its own, since the shell runs it.
-The directory a command runs in is not worked out: after a cd, a path is judged
-by its name (see Context).
+The directory a command runs in is not worked out: after a cd, a path is checked
+from each directory the line names, and by its name (see Context).
 
 Enforces:
     git-conduct.md: no --no-verify or `git commit -n`, no force-push.
@@ -34,11 +34,12 @@ import re
 import sys
 from dataclasses import dataclass, field, replace
 
-from bash_lexer import RESERVED, Command, Lexer, simple_commands
+from bash_lexer import RESERVED, Command, Lexer, defines_function, simple_commands
 
 BLOCKED_EXIT = 3
 MAX_DEPTH = 5
 TOO_DEEP = f"commands nested more than {MAX_DEPTH} deep"
+ARGUMENTS = "a function's arguments, such as $1, are not followed; write them out in its body"
 
 NO_VERIFY = "--no-verify skips required git hooks (git-conduct.md). Fix the underlying hook failure instead."
 COMMIT_N = "git commit -n skips required git hooks (git-conduct.md). Fix the underlying hook failure instead."
@@ -55,26 +56,29 @@ MOVES = re.compile(r"\b(?:cd|chdir|pushd|popd)\b|^-C")  # a word that can change
 
 @dataclass(frozen=True)
 class Context:
-    """Where a command line starts. Following each cd in it would take a shell, so once
+    """The directories a command can run in, as far as the line's words say: where it starts,
+    and each one named beside a cd. Only a shell knows the others, as in `cd "$D"`, so once
     moves is set, a relative path that could lead somewhere protected counts as doing so."""
 
-    cwd: str
+    dirs: frozenset[str]
     root: str | None
     moves: bool = False  # whether the line can change the directory
+    in_function: bool = False  # whether the line defines a function
 
-    def resolve(self, path: str) -> str:
-        return os.path.realpath(os.path.join(self.cwd, os.path.expanduser(path)))
+    def resolve(self, path: str) -> set[str]:
+        """The real paths that path can name: one from each directory and, if it is relative,
+        the targets of the repository's symlinks with its name, whatever directory they are in."""
+        found = {os.path.realpath(os.path.join(cwd, os.path.expanduser(path))) for cwd in self.dirs}
+        name = os.path.basename(path.rstrip("/")).lower()
+        return found | links(self.root).get(name, set()) if is_relative(path) else found
 
     def is_dir(self, path: str) -> bool:
-        return path.endswith("/") or os.path.isdir(self.resolve(path)) or self.reaches_root(path)
+        return path.endswith("/") or any(map(os.path.isdir, self.resolve(path))) or self.reaches_root(path)
 
     def writes_readme(self, path: str) -> bool:
-        """Whether writing path writes a README.md: cp, tee and > follow a symlink to one, and
-        a relative path with the name of one counts in any directory. rm, mv and ln replace
-        the link instead, so for them this errs toward blocking."""
-        if is_readme(path) or is_readme(self.resolve(path)):
-            return True
-        return self.root is not None and is_relative(path) and os.path.basename(path).lower() in readme_links(self.root)
+        """Whether writing path writes a README.md: cp, tee and > follow a symlink to one.
+        rm, mv and ln replace the link instead, so for them this errs toward blocking."""
+        return is_readme(path) or any(map(is_readme, self.resolve(path)))
 
     def reaches_root(self, directory: str, inside: bool = False) -> bool:
         """Whether directory is the repository root or, with inside, holds it. After a cd,
@@ -85,20 +89,35 @@ class Context:
             names = self.root.split("/") if inside else [os.path.basename(self.root)]
             if os.path.basename(directory.rstrip("/")) in ("", ".", "..", *names):
                 return True
-        resolved = self.resolve(directory)
-        return self.root == resolved or (inside and self.root.startswith(resolved.rstrip("/") + "/"))
+        found = self.resolve(directory)
+        return self.root in found or (inside and any(self.root.startswith(d.rstrip("/") + "/") for d in found))
 
     def writes_root_readme(self, path: str) -> bool:
         """Whether path, which names a README.md, is the one in the repository root."""
-        return self.reaches_root(os.path.dirname(path)) or os.path.dirname(self.resolve(path)) == self.root
+        return self.reaches_root(os.path.dirname(path)) or self.root in map(os.path.dirname, self.resolve(path))
 
 
 @functools.cache
-def readme_links(root: str) -> frozenset[str]:
-    """The names, in lower case, of the symlinks under root that lead to a README.md."""
-    paths = (os.path.join(parent, name) for parent, _, names in os.walk(root) for name in names)
-    links = (path for path in paths if os.path.islink(path) and is_readme(os.path.realpath(path)))
-    return frozenset(os.path.basename(path).lower() for path in links)
+def links(root: str | None) -> dict[str, set[str]]:
+    """The symlinks under root: the real paths they lead to, by their names in lower case."""
+    found: dict[str, set[str]] = {}
+    for parent, dirs, files in os.walk(root or os.devnull):
+        for path in (os.path.join(parent, name) for name in dirs + files):
+            if os.path.islink(path):
+                found.setdefault(os.path.basename(path).lower(), set()).add(os.path.realpath(path))
+    return found
+
+
+def after_moves(commands: list[Command], ctx: Context) -> Context:
+    """ctx with each existing directory that a command which can change the directory names,
+    from every one known before it, and the home directory, where a bare cd goes."""
+    moving = [command.words for command in commands if any(map(MOVES.search, command.words))]
+    dirs = set(ctx.dirs)
+    for words in moving:
+        for word in ("~", *words, *" ".join(words).split()):  # split, for `eval "cd sub"`
+            paths = {os.path.realpath(os.path.join(cwd, os.path.expanduser(word))) for cwd in dirs}
+            dirs |= set(filter(os.path.isdir, paths))
+    return replace(ctx, dirs=frozenset(dirs), moves=True) if moving else ctx
 
 
 def is_relative(path: str) -> bool:
@@ -291,10 +310,16 @@ def check_push(args: list[str]) -> str | None:
 # --- commands that write files ----------------------------------------------------
 
 COPY = Spec(
-    short_flags={"l": "link", "s": "link"},
+    short_flags={"l": "link", "s": "link", "r": "recursive", "R": "recursive", "a": "recursive", "T": "as-file"},
     short_values="St",
     long_values=longs("suffix target-directory"),
-    long_flags=(("--link", "link", len("--l")), ("--symbolic-link", "link", len("--sy"))),
+    long_flags=(
+        ("--link", "link", len("--l")),
+        ("--symbolic-link", "link", len("--sy")),
+        ("--recursive", "recursive", len("--rec")),
+        ("--archive", "recursive", len("--ar")),
+        ("--no-target-directory", "as-file", len("--no-t")),
+    ),
 )
 INSTALL = Spec(short_values="gmoSt", long_values=longs("group mode owner suffix target-directory strip-program"))
 COPY_SPECS = {"cp": COPY, "mv": COPY, "ln": COPY, "install": INSTALL}
@@ -312,19 +337,29 @@ SED = Spec(
 PERL = Spec(short_values="eEIMm", short_attached="i0l")
 
 
-def copy_targets(name: str, args: list[str], ctx: Context) -> list[str]:
-    """The paths a cp/mv/ln/install command writes, with those mv removes and those a new
-    link leads to, since a write through the link writes them."""
+def copies(name: str, args: list[str], ctx: Context) -> tuple[set[str], list[tuple[str, str]]]:
+    """The flags of a cp/mv/ln/install command, and the (source, path written) of each file."""
     flags, operands, values = parse_args(args, COPY_SPECS[name])
-    target = values.get("-t", values.get("--target-directory"))
-    if target is not None:
-        written = [os.path.join(target, os.path.basename(op)) for op in operands]
-    elif len(operands) >= 2:
-        *sources, dest = operands
-        written = [os.path.join(dest, os.path.basename(s)) for s in sources] if ctx.is_dir(dest) else [dest]
-    else:
-        written = [os.path.basename(op) for op in operands] if name == "ln" else []
-    return written + (operands if name in ("mv", "ln") or "link" in flags else [])
+    dest = values.get("-t", values.get("--target-directory"))
+    into = dest is not None
+    if dest is None and len(operands) == 1 and name == "ln":
+        dest, into = ".", True
+    elif dest is None:
+        *operands, dest = operands or [""]
+        into = "as-file" not in flags and ctx.is_dir(dest)
+    return flags, [(op, os.path.join(dest, os.path.basename(op)) if into else dest) for op in operands]
+
+
+def check_copy(name: str, args: list[str], ctx: Context) -> str | None:
+    """mv also removes its sources, and a new link leads to them, so a write through it
+    writes them. A directory copied onto the root can bring a README.md along; it is not
+    looked for, since an earlier command on the line can make one."""
+    flags, pairs = copies(name, args, ctx)
+    written = [path for _, path in pairs]
+    if name in ("mv", "ln") or "link" in flags:
+        written += [source for source, _ in pairs]
+    onto_root = "recursive" in flags and any(ctx.reaches_root(path) for _, path in pairs)
+    return README if onto_root or any(map(ctx.writes_readme, written)) else None
 
 
 def check_sed(args: list[str]) -> str | None:
@@ -376,10 +411,12 @@ def gen_filename(values: dict[str, str]) -> str:
 
 
 def gen_source(operands: list[str], ctx: Context) -> str:
-    """The directory of the action gen reads, where it writes unless told otherwise."""
+    """The directory of the action gen reads, where it writes unless told otherwise. gen
+    takes a .yml in any case; after a cd, one that is not found is taken for a file."""
     target = operands[0] if operands else "."
-    is_file = target.endswith((".yml", ".yaml")) or os.path.isfile(ctx.resolve(target))
-    return os.path.dirname(target) if is_file else target
+    found = ctx.resolve(target)
+    named_file = target.lower().endswith((".yml", ".yaml")) and not any(map(os.path.isdir, found))
+    return os.path.dirname(target) if named_file or any(map(os.path.isfile, found)) else target
 
 
 def check_gen(args: list[str], ctx: Context) -> str | None:
@@ -520,7 +557,7 @@ def check_argv(words: list[str], ctx: Context, depth: int) -> str | None:
     if inner is not None:
         return check_wrapped(name, inner, ctx, depth)
     if name in COPY_SPECS:
-        return README if any(map(ctx.writes_readme, copy_targets(name, args, ctx))) else None
+        return check_copy(name, args, ctx)
     if name in OPERAND_WRITERS:
         return README if any(map(ctx.writes_readme, parse_args(args, OPERAND_WRITERS[name])[1])) else None
     handler = HANDLERS.get(name)
@@ -538,8 +575,11 @@ def check_text(text: str, ctx: Context, depth: int = 0) -> str | None:
         raise ValueError(TOO_DEEP)
     lexer = Lexer(text).run()
     commands = simple_commands(lexer.tokens)
-    if any(MOVES.search(word) for command in commands for word in command.words):
-        ctx = replace(ctx, moves=True)
+    ctx = after_moves(commands, ctx)
+    if defines_function(lexer.tokens, commands):
+        ctx = replace(ctx, in_function=True)
+    if ctx.in_function and lexer.positional:
+        raise ValueError(ARGUMENTS)
     bodies = (check_text(body, ctx, depth + 1) for body in lexer.substitutions)
     reasons = itertools.chain(bodies, (check_command(command, ctx, depth) for command in commands))
     return next(filter(None, reasons), None)
@@ -552,7 +592,7 @@ def main() -> int:
         return 0
     cwd = payload.get("cwd") or os.getcwd()
     try:
-        reason = check_text(command, Context(os.path.realpath(cwd), repo_root(cwd)))
+        reason = check_text(command, Context(frozenset({os.path.realpath(cwd)}), repo_root(cwd)))
     except (ValueError, RecursionError) as err:  # each $( ) is lexed by a lexer of its own, so deep nesting recurses
         reason = f"the command could not be checked ({err}); simplify or fix its quoting."
     if reason:
