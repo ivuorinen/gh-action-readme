@@ -87,6 +87,11 @@ ALLOWED = [
     "coproc reader { cat; }",
     "f() { ps | awk '{print $1}'; }; f",
     'a=(); echo "$1"',
+    'declare -a a=(); echo "$1"',
+    'f() { echo "$1"; }; f',
+    "f() { { echo x; }; }; f > /tmp/out; echo f x",
+    "build() { mkdir -p build dist; mise run build x; }; build",
+    "if true; then f() { echo x; }; fi; if true; then echo f x; fi",
     "a=(); a+=(x); declare -a b=(); echo ok",
     "case x in x) echo ok;; esac",
     "(case x in x) echo ok;; esac)",
@@ -116,10 +121,13 @@ ALLOWED = [
     # a recursive copy that is not onto the root
     "cp -r out docs",
     "cp -r docs .",
+    "cd sub; cd ..; cp -r docs out",
     "cp -a out/. /tmp/x",
     "cd /tmp && cp -r docs/. /tmp/x",
     # gen into another directory, or to another file
     "gh-action-readme gen samples.yml",
+    "gh-action-readme gen ../work/action.yml --output new.md",
+    "gh-action-readme gen -r ../work --output new.md",
     "go run . gen testdata/example-action/",
     "go run . gen testdata/example-action/action.yml",
     "go run . gen testdata/example-action --output example-README.md",
@@ -341,7 +349,40 @@ BLOCKED = [
     "cd sub; cp -a ../out/. ..",
     'cp -r "$SRC/." .',
     "gh-action-readme gen docs; cp -r docs/. .",
-    # a function's arguments
+    "cp -r docs/x/.. .",
+    "cp -r docs/x/../ .",
+    "cp -r docs/ .",  # GNU cp makes ./docs, BSD's copies the contents
+    # a path that is a file from one directory the line names, and a directory from another
+    "cd odd; cd ..; cp /tmp/x README.md",
+    "cd odd; cd ..; mv /tmp/x README.md",
+    "cd odd; cd ..; gh-action-readme gen sub/shortcut",
+    # gen through a symlink outside the repository, next to the action or in -o
+    "gh-action-readme gen ../work/action.yml --output mirror",
+    "gh-action-readme gen testdata/example-action -o ../work --output mirror",
+    "gh-action-readme gen -r .. --output mirror",
+    # a function given arguments, however it reads them
+    'f() { cp x "${!#}"; }; f README.md',
+    'f() { for a; do cp x "$a"; done; }; f README.md',
+    'f() { cp x "$_"; }; f README.md',
+    "f() { cp x $argv; }; f README.md",
+    "f() { cp x ${(z)1}; }; f README.md",
+    'f() { cp x "$2"; }; f { README.md',
+    'f g() { cp x "$1"; }; f README.md',
+    # however it is called
+    'f() { cp x "${!#}"; }; "f" README.md',
+    'f() { cp x "${!#}"; }; X=1 f README.md',
+    'f() { cp x "${!#}"; }; time -p -- f README.md',
+    'f() { cp x "${!#}"; }; if f README.md; then echo ok; fi',
+    'f() { cp x "${!#}"; }; coproc f README.md',
+    'f() { cp x "${!#}"; }; x=$(f README.md)',
+    'f() { cp x "${!#}"; }; eval "f README.md"',
+    'f() { cp x "${!#}"; }; export -f f; bash -c "f README.md"',
+    'function g { f README.md; }; f() { cp x "${!#}"; }; g',
+    "eval 'f() { cp x \"${!#}\"; }'; f README.md",
+    # zsh's functions without a name take theirs after the }
+    '() { cp x "$1"; } README.md',
+    'echo x;() { cp x "$1"; } README.md',
+    "function { cp x $argv; } README.md",
     'f() { cp x "$1"; }; f README.md',
     'f ( ) { cp x "$1"; }; f README.md',
     'function f { cp x "${1}"; }; f README.md',
@@ -420,9 +461,18 @@ class ScanTest(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.scratch = os.path.realpath(scratch.name)
         self.repo = os.path.join(self.scratch, "repo")
-        for path in (".git", "sub", "docs", "samples.yml", "testdata/example-action", "../work"):
+        for path in (
+            ".git",
+            "sub",
+            "docs",
+            "samples.yml",
+            "odd/README.md",
+            "odd/sub",
+            "testdata/example-action",
+            "../work",
+        ):
             os.makedirs(os.path.join(self.repo, path))
-        for path in ("README.md", "action.yml", "ACTION.YML", "testdata/example-action/action.yml"):
+        for path in ("README.md", "action.yml", "ACTION.YML", "odd/sub/shortcut", "testdata/example-action/action.yml"):
             with open(os.path.join(self.repo, path), "w", encoding="utf-8"):
                 pass
         os.symlink("../README.md", os.path.join(self.repo, "sub", "alias"))

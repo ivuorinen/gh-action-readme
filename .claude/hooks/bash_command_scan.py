@@ -34,12 +34,12 @@ import re
 import sys
 from dataclasses import dataclass, field, replace
 
-from bash_lexer import RESERVED, Command, Lexer, defines_function, simple_commands
+from bash_lexer import BEFORE_NAME, RESERVED, Command, Lexer, defined_functions, simple_commands
 
 BLOCKED_EXIT = 3
 MAX_DEPTH = 5
 TOO_DEEP = f"commands nested more than {MAX_DEPTH} deep"
-ARGUMENTS = "a function's arguments, such as $1, are not followed; write them out in its body"
+ARGUMENTS = "the arguments given to a function the line defines are not followed; write them out in its body"
 
 NO_VERIFY = "--no-verify skips required git hooks (git-conduct.md). Fix the underlying hook failure instead."
 COMMIT_N = "git commit -n skips required git hooks (git-conduct.md). Fix the underlying hook failure instead."
@@ -63,7 +63,7 @@ class Context:
     dirs: frozenset[str]
     root: str | None
     moves: bool = False  # whether the line can change the directory
-    in_function: bool = False  # whether the line defines a function
+    functions: set[str] = field(default_factory=set)  # those the line defines so far, nested text included
 
     def resolve(self, path: str) -> set[str]:
         """The real paths that path can name: one from each directory and, if it is relative,
@@ -95,6 +95,11 @@ class Context:
     def writes_root_readme(self, path: str) -> bool:
         """Whether path, which names a README.md, is the one in the repository root."""
         return self.reaches_root(os.path.dirname(path)) or self.root in map(os.path.dirname, self.resolve(path))
+
+    def links_root_readme(self, directory: str, name: str) -> bool:
+        """Whether a symlink called name, anywhere under directory, leads to the root README.md."""
+        targets = (links(found).get(name.lower(), set()) for found in self.resolve(directory))
+        return any(is_readme(path) and os.path.dirname(path) == self.root for path in itertools.chain(*targets))
 
 
 @functools.cache
@@ -144,6 +149,7 @@ def repo_root(cwd: str) -> str | None:
 # Commands that run a command taken from their arguments; see check_wrapped.
 WRAPPERS = frozenset("time command builtin exec nohup env sudo doas nice timeout stdbuf xargs".split())
 WRAPPERS |= {"coproc", "function"}  # their first command can follow a name and a {
+BEFORE_CALL = BEFORE_NAME | {"coproc"}  # what can come before the name of a function in a call to it
 SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
 GNU_PREFIXED = frozenset({"cp", "mv", "ln", "install", "tee", "truncate", "rm", "unlink", "shred", "dd", "sed"})
 
@@ -337,29 +343,35 @@ SED = Spec(
 PERL = Spec(short_values="eEIMm", short_attached="i0l")
 
 
-def copies(name: str, args: list[str], ctx: Context) -> tuple[set[str], list[tuple[str, str]]]:
-    """The flags of a cp/mv/ln/install command, and the (source, path written) of each file."""
-    flags, operands, values = parse_args(args, COPY_SPECS[name])
+def copied_as(source: str) -> str:
+    """The name source gets in the directory it is copied to: `.`, so its contents land there,
+    for `dir/.`, for `dir/..` and, since BSD's cp does so where GNU's does not, for `dir/`."""
+    name = os.path.basename(source)
+    return "." if name in ("", "..") else name
+
+
+def copies(name: str, args: list[str], ctx: Context) -> tuple[set[str], list[str], str, list[str]]:
+    """The flags, sources and destination of a cp/mv/ln/install command, and the path each
+    source is written to."""
+    flags, sources, values = parse_args(args, COPY_SPECS[name])
     dest = values.get("-t", values.get("--target-directory"))
     into = dest is not None
-    if dest is None and len(operands) == 1 and name == "ln":
-        dest, into = ".", True
-    elif dest is None:
-        *operands, dest = operands or [""]
+    if dest is None:
+        *sources, dest = [*sources, "."] if name == "ln" and len(sources) == 1 else sources or [""]
         into = "as-file" not in flags and ctx.is_dir(dest)
-    return flags, [(op, os.path.join(dest, os.path.basename(op)) if into else dest) for op in operands]
+    return flags, sources, dest, [os.path.join(dest, copied_as(source)) if into else dest for source in sources]
 
 
 def check_copy(name: str, args: list[str], ctx: Context) -> str | None:
-    """mv also removes its sources, and a new link leads to them, so a write through it
-    writes them. A directory copied onto the root can bring a README.md along; it is not
-    looked for, since an earlier command on the line can make one."""
-    flags, pairs = copies(name, args, ctx)
-    written = [path for _, path in pairs]
-    if name in ("mv", "ln") or "link" in flags:
-        written += [source for source, _ in pairs]
-    onto_root = "recursive" in flags and any(ctx.reaches_root(path) for _, path in pairs)
-    return README if onto_root or any(map(ctx.writes_readme, written)) else None
+    """The destination counts as a file even where it is a directory, since it can be either,
+    depending on the directory the line is in by then. mv also removes its sources, and a
+    new link leads to them, so a write through it writes them. A directory copied onto the
+    root can bring a README.md along; it is not looked for, since an earlier command on
+    the line can make one."""
+    flags, sources, dest, paths = copies(name, args, ctx)
+    linked = sources if name in ("mv", "ln") or "link" in flags else []
+    onto_root = "recursive" in flags and any(map(ctx.reaches_root, paths))
+    return README if onto_root or any(map(ctx.writes_readme, [dest, *paths, *linked])) else None
 
 
 def check_sed(args: list[str]) -> str | None:
@@ -410,28 +422,37 @@ def gen_filename(values: dict[str, str]) -> str:
     return values.get("--output") or ("README.md" if output_format == "md" else "")
 
 
-def gen_source(operands: list[str], ctx: Context) -> str:
-    """The directory of the action gen reads, where it writes unless told otherwise. gen
-    takes a .yml in any case; after a cd, one that is not found is taken for a file."""
+def gen_sources(operands: list[str], ctx: Context) -> list[str]:
+    """The directory of the action gen reads, where it writes unless told otherwise: two if
+    the operand can be both a file and a directory. gen takes a .yml in any case; after a
+    cd, one that is not found is taken for a file."""
     target = operands[0] if operands else "."
     found = ctx.resolve(target)
-    named_file = target.lower().endswith((".yml", ".yaml")) and not any(map(os.path.isdir, found))
-    return os.path.dirname(target) if named_file or any(map(os.path.isfile, found)) else target
+    directory = any(map(os.path.isdir, found))
+    named_file = target.lower().endswith((".yml", ".yaml")) and (ctx.moves or not directory)
+    if not named_file and not any(map(os.path.isfile, found)):
+        return [target]
+    return [os.path.dirname(target), target] if directory else [os.path.dirname(target)]
+
+
+def writes_below(directory: str, filename: str, ctx: Context) -> bool:
+    """Whether gen -r, which writes filename next to every action under directory, can write
+    the root README.md."""
+    holds_root = is_readme(filename) and ctx.reaches_root(directory, inside=True)
+    return holds_root or ctx.links_root_readme(directory, filename)
 
 
 def check_gen(args: list[str], ctx: Context) -> str | None:
     flags, operands, values = parse_args(args, GEN)
-    filename = gen_filename(values)
-    if not is_readme(filename):
-        return README if ctx.writes_readme(filename) else None
-    output_dir = values.get("-o", values.get("--output-dir", "."))
-    if output_dir not in ("", "."):  # every README lands in output_dir
-        return README if ctx.writes_root_readme(os.path.join(output_dir, filename)) else None
-    action_dir = gen_source(operands, ctx)
-    if ctx.writes_root_readme(os.path.join(action_dir, filename)):
+    filename, output_dir = gen_filename(values), values.get("-o", values.get("--output-dir", "."))
+    shared = output_dir not in ("", ".")  # every file lands in output_dir, not next to its action
+    dirs = [output_dir] if shared else gen_sources(operands, ctx)
+    writes = ctx.writes_root_readme if is_readme(filename) else ctx.writes_readme
+    if any(writes(os.path.join(directory, filename)) for directory in dirs):
         return README
-    # With -r, a README goes next to every action under action_dir.
-    return README if "--recursive" in flags and ctx.reaches_root(action_dir, inside=True) else None
+    if shared or "--recursive" not in flags:
+        return None
+    return README if any(writes_below(directory, filename, ctx) for directory in dirs) else None
 
 
 def check_go(args: list[str], ctx: Context) -> str | None:
@@ -564,7 +585,21 @@ def check_argv(words: list[str], ctx: Context, depth: int) -> str | None:
     return handler(args, ctx, depth) if handler else None
 
 
+def passes_arguments(words: list[str], functions: set[str]) -> bool:
+    """Whether words call one of functions with an argument, be it as the first command of a
+    group, as in `function g { f x`. How a function reads its arguments is not looked at:
+    bash and zsh have many ways, such as $1, ${!#}, $argv and `for a; do`."""
+    starts = [words, words[words.index("{") + 1 :]] if "{" in words else [words]
+    for start in starts:
+        call = list(itertools.dropwhile(lambda word: word in BEFORE_CALL or ASSIGNMENT.match(word), start))
+        if len(call) > 1 and call[0] in functions:
+            return True
+    return False
+
+
 def check_command(command: Command, ctx: Context, depth: int) -> str | None:
+    if passes_arguments(command.words, ctx.functions):
+        raise ValueError(ARGUMENTS)
     if any(">" in op and ctx.writes_readme(target) for op, target in command.redirects):
         return README
     return check_argv(command.words, ctx, depth)
@@ -576,10 +611,7 @@ def check_text(text: str, ctx: Context, depth: int = 0) -> str | None:
     lexer = Lexer(text).run()
     commands = simple_commands(lexer.tokens)
     ctx = after_moves(commands, ctx)
-    if defines_function(lexer.tokens, commands):
-        ctx = replace(ctx, in_function=True)
-    if ctx.in_function and lexer.positional:
-        raise ValueError(ARGUMENTS)
+    ctx.functions.update(defined_functions(lexer.tokens, commands))
     bodies = (check_text(body, ctx, depth + 1) for body in lexer.substitutions)
     reasons = itertools.chain(bodies, (check_command(command, ctx, depth) for command in commands))
     return next(filter(None, reasons), None)

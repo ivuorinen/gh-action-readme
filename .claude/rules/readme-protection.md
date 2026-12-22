@@ -9,7 +9,8 @@ name match is case-insensitive. Reading it (`cp README.md /tmp/x`) is fine.
 Never create a link to a README.md (`ln`, `cp -s`, `cp -l`): a write through
 the link writes the README. After a `cd`, give `gen` or `cp -r DIR/.` a
 destination other than `.` or `..`, or an absolute one, since the guard does
-not follow the `cd`. In a function, write the arguments out: `$1` is refused.
+not follow the `cd`. Call a function without arguments on the line that defines
+it, and write them out in its body: a call that gives it any is refused.
 
 For testing generation output, always write to `/tmp/` or `testdata/`.
 
