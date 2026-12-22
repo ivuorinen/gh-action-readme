@@ -32,8 +32,9 @@ import os
 import re
 import sys
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
-from bash_lexer import RESERVED, Command, Lexer, simple_commands, without_time
+from bash_lexer import RESERVED, Command, Lexer, after_time, simple_commands
 
 BLOCKED_EXIT = 3
 MAX_DEPTH = 5
@@ -112,21 +113,20 @@ def command_name(word: str) -> str:
     return name[1:] if name.startswith("g") and name[1:] in GNU_PREFIXED else name
 
 
-def unwrap(words: list[str]) -> list[str]:
-    """Strips the leading assignments and reserved words."""
-    i = 0
+def unwrap_index(words: list[str], i: int = 0) -> int:
+    """The index after the assignments and reserved words that start at i."""
     while i < len(words) and (ASSIGNMENT.match(words[i]) or words[i] in RESERVED):
         i += 1
-    return words[i:]
+    return i
 
 
 def name_index(words: list[str]) -> int:
     """Where a command's name is: after its assignments, reserved words and `time` prefixes,
     so the `coproc` of `time ! coproc cd sub` is seen as one of the words before it."""
-    rest = unwrap(words)
-    while rest[:1] == ["time"]:
-        rest = unwrap(without_time(rest))
-    return len(words) - len(rest)
+    i = unwrap_index(words)
+    while words[i : i + 1] == ["time"]:
+        i = unwrap_index(words, after_time(words, i))
+    return i
 
 
 def wrapped(name: str, args: list[str]) -> list[str] | None:
@@ -488,7 +488,7 @@ def check_wrapped(wrapper: str, args: list[str], ctx: Context, depth: int) -> st
 
 
 def check_argv(words: list[str], ctx: Context, depth: int) -> str | None:
-    argv = unwrap(words)
+    argv = words[unwrap_index(words) :]
     if not argv:
         return None
     name, args = command_name(argv[0]), argv[1:]
@@ -503,9 +503,29 @@ def check_argv(words: list[str], ctx: Context, depth: int) -> str | None:
     return handler(args, ctx, depth) if handler else None
 
 
-PIPED_IN = re.compile(r"(?<!\|)\|&?\n*$")  # operators ending in | or |&, not ||: piped into what follows
 LEAVES = re.compile(r"\|(?!\|)|&(?!&)")  # an operator after a command: | out of it, or & to background it
-Scope = tuple[str, str, bool]  # (the ( or { that opened it, the directory then, whether it runs apart)
+
+
+class Scope(NamedTuple):
+    """A group or subshell that is open."""
+
+    opener: str  # the { or ( that opened it
+    cwd: str  # the directory it began in
+    apart: bool  # whether it runs in a subshell
+    parens: int  # how many ( are open, this one included
+
+
+def open_scopes(scopes: list[Scope], opener: str) -> int:
+    """How many of the open scopes opener began."""
+    parens = scopes[-1].parens if scopes else 0
+    return parens if opener == "(" else len(scopes) - parens
+
+
+def piped_into(before: str, end: int) -> bool:
+    """Whether the operators in before[:end] end in | or |&, not ||, so what follows is piped into."""
+    while end and before[end - 1] == "\n":
+        end -= 1
+    return before.endswith(("|", "|&"), 0, end) and not before.endswith(("||", "||&"), 0, end)
 
 
 def check_command(command: Command, ctx: Context, depth: int, opened_in: set[str]) -> str | None:
@@ -522,7 +542,7 @@ def check_command(command: Command, ctx: Context, depth: int, opened_in: set[str
     if any(writes):
         return README
     reason = check_argv(command.words, ctx, depth)
-    if PIPED_IN.search(command.before) or LEAVES.match(command.after):
+    if piped_into(command.before, len(command.before)) or LEAVES.match(command.after):
         ctx.cwd = cwd
     return reason
 
@@ -530,13 +550,13 @@ def check_command(command: Command, ctx: Context, depth: int, opened_in: set[str
 def close_scope(opener: str, ctx: Context, scopes: list[Scope], leaves: bool = False) -> None:
     """Closes the innermost scope opener began, and any left open inside it. The directory
     returns to where it began if it ran apart, or if it is piped out or backgrounded."""
-    if all(char != opener for char, _, _ in scopes):
+    if not open_scopes(scopes, opener):
         return
-    char, cwd, apart = scopes.pop()
-    while char != opener:
-        char, cwd, apart = scopes.pop()
-    if apart or leaves:
-        ctx.cwd = cwd
+    scope = scopes.pop()
+    while scope.opener != opener:
+        scope = scopes.pop()
+    if scope.apart or leaves:
+        ctx.cwd = scope.cwd
 
 
 def enter_scopes(command: Command, ctx: Context, scopes: list[Scope]) -> None:
@@ -547,12 +567,14 @@ def enter_scopes(command: Command, ctx: Context, scopes: list[Scope]) -> None:
     sees the case of `(time case ...`."""
     for i, char in enumerate(command.before):
         if char in "({":
-            scopes.append((char, ctx.cwd, char == "(" or bool(PIPED_IN.search(command.before[:i]))))
+            subshell = char == "("
+            parens = open_scopes(scopes, "(") + subshell
+            scopes.append(Scope(char, ctx.cwd, subshell or piped_into(command.before, i), parens))
         elif char == ")":
             close_scope("(", ctx, scopes)
     for _ in range(command.closers.count("}")):
         close_scope("{", ctx, scopes, bool(LEAVES.match(command.after)))
-    if any(char == "(" for char, _, _ in scopes) and command.opens_case:
+    if command.opens_case and open_scopes(scopes, "("):
         raise ValueError("a case inside ( ... ) is not read; run it outside the subshell")
 
 

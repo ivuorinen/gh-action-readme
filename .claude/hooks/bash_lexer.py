@@ -9,10 +9,9 @@ A construct this lexer cannot read raises ValueError, which the caller blocks on
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import TypeVar
 
-Name = TypeVar("Name")  # a word's text; None for a word that cannot be a reserved word
 OP_CHARS = frozenset(";&|()<>")
 SPACE = frozenset(" \t\r")
 # Words that can come before a command's name in the same simple command.
@@ -41,13 +40,14 @@ class Token:
         commands named }, not the end of a group."""
         return not (self.quoted or self.expanded)
 
-    def is_argument(self, words: list[Token]) -> bool:
+    def is_argument(self, words: list[Token], named: bool) -> bool:
         """Whether this token is a word of its command's argv, after the words so far.
         A literal { in command position opens a group instead, so what follows it
-        is a command of its own; anywhere else, as in `git commit -m {`, it is an argument."""
+        is a command of its own; anywhere else, as in `git commit -m {`, it is an argument.
+        named says the words are known to hold the command's name, so they are not read."""
         if self.kind != "word":
             return False
-        return self.text != "{" or not self.literal or not command_position(words)
+        return named or self.text != "{" or not self.literal or not command_position(words)
 
 
 def command_position(words: list[Token]) -> bool:
@@ -55,15 +55,22 @@ def command_position(words: list[Token]) -> bool:
     only, including any number of bash's `time` prefixes. Only a literal word is reserved.
     The { of `function f {` or `coproc name {` is not told apart, since the scanner refuses
     a function definition and a coproc whatever follows them."""
+    return not from_name(words)
+
+
+def from_name(words: list[Token]) -> list[str | None]:
+    """The words from the command's name on, less any reserved word; None stands for a
+    word that cannot be a reserved word."""
     names = [word.text if word.literal else None for word in words]
-    return not without_time([name for name in names if name not in RESERVED])
+    names = [name for name in names if name not in RESERVED]
+    return names[after_time(names) :]
 
 
-def without_time(names: list[Name]) -> list[Name]:
-    """names after the `time` prefixes they start with."""
-    while names[:1] == ["time"]:
-        names = names[len(next(prefix for prefix in TIME_PREFIXES if names[: len(prefix)] == prefix)) :]
-    return names
+def after_time(names: Sequence[str | None], i: int = 0) -> int:
+    """The index after the `time` prefixes that start at i."""
+    while names[i : i + 1] == ["time"]:
+        i += len(next(prefix for prefix in TIME_PREFIXES if names[i : i + len(prefix)] == prefix))
+    return i
 
 
 @dataclass
@@ -282,20 +289,21 @@ class Command:
         cls, words: list[Token], redirects: list[tuple[str, str]], end: int, before: str, after: str = ""
     ) -> Command:
         ends = next((n for n, word in enumerate(words) if word.text not in CLOSERS or not word.literal), len(words))
-        # A word is the command's name where command_position holds before it; only "case" pays for the check.
-        case = any(word.text == "case" and word.literal and command_position(words[:n]) for n, word in enumerate(words))
         closers = [word.text for word in words[:ends]]
-        return cls([word.text for word in words], redirects, end, before, after, closers, case)
+        opens_case = from_name(words)[:1] == ["case"]
+        return cls([word.text for word in words], redirects, end, before, after, closers, opens_case)
 
 
 def simple_commands(tokens: list[Token]) -> list[Command]:
-    """Groups tokens into simple commands, leaving out empty ones."""
-    commands, words, redirects, before, i = [], [], [], "", 0
+    """Groups tokens into simple commands, leaving out empty ones. A { that is an argument
+    comes after its command's name, so once one is read the words are not searched again."""
+    commands, words, redirects, before, named, i = [], [], [], "", False, 0
     while i < len(tokens):
         token = tokens[i]
         i += 1
-        if token.is_argument(words):
+        if token.is_argument(words, named):
             words.append(token)
+            named |= token.text == "{"
         elif "<" in token.text or ">" in token.text:
             has_target = i < len(tokens) and tokens[i].kind == "word"
             redirects.append((token.text, tokens[i].text if has_target else ""))
@@ -305,5 +313,5 @@ def simple_commands(tokens: list[Token]) -> list[Command]:
                 commands.append(Command.of(words, redirects, i - 1, before, token.text))
                 before = ""
             before += token.text
-            words, redirects = [], []
+            words, redirects, named = [], [], False
     return commands + [Command.of(words, redirects, len(tokens), before)] * bool(words or redirects)
