@@ -386,8 +386,20 @@ def check_go(args: list[str], ctx: Context) -> str | None:
 # --- dispatch -------------------------------------------------------------------------
 
 
-SHELL_VALUES = frozenset({"-o", "-O", "+o", "+O", "--rcfile", "--init-file"})
+LONG_VALUES = frozenset({"--rcfile", "--init-file", "--emulate"})  # bash's, and zsh's --emulate sh
 END_OF_OPTIONS = ("--", "-")  # bash and dash take a lone - as --
+
+
+def option_words(option: str) -> int:
+    """How many words a shell option spans. An o or O that ends its cluster takes the next
+    word, as the -o of `bash -euo pipefail -c STRING` does. Inside a cluster, as in -oc,
+    bash and dash give it the next word too, but zsh the rest of the cluster, so no one
+    reading is right and such a cluster is refused."""
+    if option.startswith("--"):
+        return 2 if option in LONG_VALUES else 1
+    if any(letter in "oO" for letter in option[1:-1]):
+        raise ValueError(f"bash and zsh read the o or O inside {option} apart; give it as -o NAME")
+    return 2 if option[-1] in "oO" else 1
 
 
 def check_shell(args: list[str], ctx: Context, depth: int) -> str | None:
@@ -397,7 +409,7 @@ def check_shell(args: list[str], ctx: Context, depth: int) -> str | None:
     i, has_c = 0, False
     while i < len(args) and args[i].startswith(("-", "+")) and args[i] not in END_OF_OPTIONS:
         has_c |= not args[i].startswith("--") and "c" in args[i][1:]
-        i += 2 if args[i] in SHELL_VALUES else 1
+        i += option_words(args[i])
     i += i < len(args) and args[i] in END_OF_OPTIONS
     return check_text(args[i], Context(ctx.cwd, ctx.root), depth + 1) if has_c and i < len(args) else None
 
