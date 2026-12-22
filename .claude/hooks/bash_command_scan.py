@@ -34,12 +34,14 @@ import re
 import sys
 from dataclasses import dataclass, field, replace
 
-from bash_lexer import BEFORE_NAME, RESERVED, Command, Lexer, defined_functions, simple_commands
+from bash_lexer import RESERVED, Command, Lexer, defines_function, simple_commands
 
 BLOCKED_EXIT = 3
 MAX_DEPTH = 5
 TOO_DEEP = f"commands nested more than {MAX_DEPTH} deep"
-ARGUMENTS = "the arguments given to a function the line defines are not followed; write them out in its body"
+FUNCTION = (
+    "a function's arguments are not followed, so its definition is refused, as is a coproc; run the commands directly"
+)
 
 NO_VERIFY = "--no-verify skips required git hooks (git-conduct.md). Fix the underlying hook failure instead."
 COMMIT_N = "git commit -n skips required git hooks (git-conduct.md). Fix the underlying hook failure instead."
@@ -63,7 +65,6 @@ class Context:
     dirs: frozenset[str]
     root: str | None
     moves: bool = False  # whether the line can change the directory
-    functions: set[str] = field(default_factory=set)  # those the line defines so far, nested text included
 
     def resolve(self, path: str) -> set[str]:
         """The real paths that path can name: one from each directory and, if it is relative,
@@ -148,8 +149,6 @@ def repo_root(cwd: str) -> str | None:
 
 # Commands that run a command taken from their arguments; see check_wrapped.
 WRAPPERS = frozenset("time command builtin exec nohup env sudo doas nice timeout stdbuf xargs".split())
-WRAPPERS |= {"coproc", "function"}  # their first command can follow a name and a {
-BEFORE_CALL = BEFORE_NAME | {"coproc"}  # what can come before the name of a function in a call to it
 SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
 GNU_PREFIXED = frozenset({"cp", "mv", "ln", "install", "tee", "truncate", "rm", "unlink", "shred", "dd", "sed"})
 
@@ -585,21 +584,7 @@ def check_argv(words: list[str], ctx: Context, depth: int) -> str | None:
     return handler(args, ctx, depth) if handler else None
 
 
-def passes_arguments(words: list[str], functions: set[str]) -> bool:
-    """Whether words call one of functions with an argument, be it as the first command of a
-    group, as in `function g { f x`. How a function reads its arguments is not looked at:
-    bash and zsh have many ways, such as $1, ${!#}, $argv and `for a; do`."""
-    starts = [words, words[words.index("{") + 1 :]] if "{" in words else [words]
-    for start in starts:
-        call = list(itertools.dropwhile(lambda word: word in BEFORE_CALL or ASSIGNMENT.match(word), start))
-        if len(call) > 1 and call[0] in functions:
-            return True
-    return False
-
-
 def check_command(command: Command, ctx: Context, depth: int) -> str | None:
-    if passes_arguments(command.words, ctx.functions):
-        raise ValueError(ARGUMENTS)
     if any(">" in op and ctx.writes_readme(target) for op, target in command.redirects):
         return README
     return check_argv(command.words, ctx, depth)
@@ -610,8 +595,9 @@ def check_text(text: str, ctx: Context, depth: int = 0) -> str | None:
         raise ValueError(TOO_DEEP)
     lexer = Lexer(text).run()
     commands = simple_commands(lexer.tokens)
+    if defines_function(lexer.tokens, commands):
+        raise ValueError(FUNCTION)
     ctx = after_moves(commands, ctx)
-    ctx.functions.update(defined_functions(lexer.tokens, commands))
     bodies = (check_text(body, ctx, depth + 1) for body in lexer.substitutions)
     reasons = itertools.chain(bodies, (check_command(command, ctx, depth) for command in commands))
     return next(filter(None, reasons), None)

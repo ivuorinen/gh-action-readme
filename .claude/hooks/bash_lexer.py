@@ -9,8 +9,6 @@ A construct this lexer cannot read raises ValueError, which the caller blocks on
 
 from __future__ import annotations
 
-import itertools
-from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 OP_CHARS = frozenset(";&|()<>")
@@ -269,29 +267,14 @@ def simple_commands(tokens: list[Token]) -> list[Command]:
     return [command for command in commands if command.words or command.redirects]
 
 
-def words_before_parens(tokens: list[Token]) -> Iterator[list[str]]:
-    """The words right before each () or ( ), except that of `a=()`, an empty array."""
-    words: list[str] = []
+def defines_function(tokens: list[Token], commands: list[Command]) -> bool:
+    """Whether these are the tokens and commands of a line that defines a function, or that
+    starts a coproc, which can define one. The () of `a=()` is an empty array instead."""
     for i, token in enumerate(tokens):
-        if token.kind == "word":
-            words.append(token.text)
+        if token.kind != "op":
             continue
-        op = "".join(after.text for after in tokens[i : i + 2] if after.kind == "op") if token.kind == "op" else ""
-        if op.startswith("()") and not (words and words[-1].endswith("=")):
-            yield words
-        elif "()" in op[1:]:
-            yield []
-        words = []
-
-
-def defined_functions(tokens: list[Token], commands: list[Command]) -> set[str]:
-    """The names of the functions that a line defines, from its tokens and commands. zsh's
-    `() { ...; } x` has no name, and takes its arguments after the body, so it is refused."""
-    definitions = list(words_before_parens(tokens))
-    for command in commands:
-        if command.keyword == "function":
-            after = command.words[command.words.index("function") + 1 :]
-            definitions.append(list(itertools.takewhile("{".__ne__, after)))
-    if [] in definitions:
-        raise ValueError("a function without a name is not read; name it")
-    return set(itertools.chain(*definitions)) - BEFORE_NAME - {"function"}
+        run = "".join(after.text for after in tokens[i : i + 2] if after.kind == "op")
+        array = i > 0 and tokens[i - 1].literal and tokens[i - 1].text.endswith("=")
+        if "()" in (run[2:] if array else run):
+            return True
+    return any(command.keyword in ("function", "coproc") for command in commands)
