@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+#MISE description="Check the dependency graph for known vulnerabilities"
+# osv-scanner replaces govulncheck, which publishes no release binaries. It
+# reads the Go vulnerability database through OSV and embeds the govulncheck
+# library for call analysis, which needs the go on PATH: vulnerabilities in code
+# the binary never calls are marked as unexecuted. Same command security.yml
+# runs.
+set -euo pipefail
+
+osv-scanner scan source -r .

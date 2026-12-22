@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+#MISE description="Run every security scan: vuln, gosec, trivy and gitleaks"
+#MISE depends=["vuln", "gosec", "trivy", "gitleaks"]
+set -euo pipefail
+
+echo "All security scans completed"

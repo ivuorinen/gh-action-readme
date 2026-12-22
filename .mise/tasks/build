@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Build the gh-action-readme binary into ./gh-action-readme"
+set -euo pipefail
+
+go build -o gh-action-readme .

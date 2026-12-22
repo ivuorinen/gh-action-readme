@@ -79,25 +79,35 @@ docs in the same commit.
 
 ## Validation
 
-Commit messages are validated using commitlint:
+Commit messages are validated by [committed](https://github.com/crate-ci/committed), configured in
+`committed.toml`:
 
-- **Pre-commit hook**: Validates commit messages before they are created (if pre-commit is installed)
-- **CI/CD**: GitHub Actions workflow validates all commits in pull requests
-- **Release script**: Warns if recent commits don't follow the format
+- **commit-msg hook**: Rejects a commit whose message breaks the rules (once the git hooks are installed)
+- **Release script**: `scripts/release.sh` warns if any of the last 10 commits breaks them
+- **Merges and reverts**: a commit that concludes a `git merge` or `git revert` keeps git's own message and is not
+  checked
+
+committed cannot require a lower-case subject, so a second commit-msg hook does: prek's built-in `deny-pattern` in
+`.pre-commit-config.yaml` rejects `feat: Add thing`, `feat: A new flag` and `feat: ADD THING`, while a subject that
+starts with an acronym, such as `docs: README updates` or `feat: X11 support`, passes. The release script and
+`committed main..HEAD` below do not check this rule.
 
 ## Setup
 
-To enable local commit message validation:
+To enable local commit message validation, install the git hooks:
 
 ```bash
-# Install pre-commit hooks
-make pre-commit-install
+mise install
+mise exec -- prek install --hook-command 'mise exec -- prek'
+```
 
-# Or manually
-npm install
+To check existing commits, for example the ones on your branch:
+
+```bash
+mise exec -- committed main..HEAD
 ```
 
 ## Resources
 
 - [Conventional Commits](https://www.conventionalcommits.org/)
-- [Commitlint](https://commitlint.js.org/)
+- [committed](https://github.com/crate-ci/committed)

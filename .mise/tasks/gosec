@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+#MISE description="Scan the Go source with gosec"
+# golangci-lint runs gosec's rules too; this is the standalone scanner, part of
+# `mise run security`.
+set -euo pipefail
+
+gosec ./...

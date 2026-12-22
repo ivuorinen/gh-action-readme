@@ -7,17 +7,14 @@ The user provides a theme name (kebab-case, e.g. `dark-mode`).
 
 Follow the "Adding a New Theme" steps from CLAUDE.md exactly:
 
-1. Create `templates_embed/templates/themes/<theme-name>/readme.tmpl`.
-    Read the default template at `templates_embed/templates/readme.tmpl` and use it as a starting point.
+1. Create `templates_embed/templates/themes/<theme-name>/readme.tmpl`. Read the default template at `templates_embed/templates/readme.tmpl` and use it as a starting point.
 
-2. Add two constants to `appconstants/constants.go`:
+2. Add two constants to `appconstants/constants.go` (the path uses the `templates/` prefix, not `templates_embed/templates/`):
 
     ```go
     Theme<ThemeName>        = "<theme-name>"
     TemplatePath<ThemeName> = "templates/themes/<theme-name>/readme.tmpl"
     ```
-
-    Note: the path uses `templates/` prefix (not `templates_embed/templates/`).
 
 3. Add a case to `internal/config.go:resolveThemeTemplate()`:
 
@@ -30,5 +27,4 @@ Follow the "Adding a New Theme" steps from CLAUDE.md exactly:
 
 5. Run `go build .` — report success or any compilation errors.
 
-6. Test: `go run . gen testdata/example-action/ --theme <theme-name> --output /tmp/test-<theme-name>.md`
-    Show the first 20 lines of the generated output.
+6. Test: `go run . gen testdata/example-action/ --theme <theme-name> --output /tmp/test-<theme-name>.md`, then show the first 20 lines of the generated output.

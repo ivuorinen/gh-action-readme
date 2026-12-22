@@ -12,8 +12,9 @@ before:
     - go test ./...
     # Ensure dependencies are tidy
     - go mod tidy
-    # Verify permissive deps and regenerate the bundled license attribution
-    - make licenses
+    # Verify permissive deps (and known vulnerabilities) and regenerate the
+    # bundled license attribution; see .mise/tasks/licenses
+    - mise run licenses
 
 builds:
   - id: gh-action-readme

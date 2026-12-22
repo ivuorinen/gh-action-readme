@@ -42,11 +42,10 @@ if [[ ! -f ".goreleaser.yaml" ]]; then
   exit 1
 fi
 
-# Check if GoReleaser is installed
-if ! command -v goreleaser &>/dev/null; then
-  log_error "GoReleaser is not installed. Install it first:"
-  echo "  brew install goreleaser/tap/goreleaser"
-  echo "  or visit: https://goreleaser.com/install/"
+# Check that the GoReleaser pinned in mise.toml is installed
+if ! mise exec -- goreleaser --version &>/dev/null; then
+  log_error "GoReleaser (pinned in mise.toml) is not available. Install the project tools first:"
+  echo "  run 'mise install'"
   exit 1
 fi
 
@@ -91,39 +90,35 @@ read -r
 
 # Run tests and linting
 log_info "Running tests and linting..."
-if ! go test ./...; then
+if ! mise exec -- go test ./...; then
   log_error "Tests failed. Please fix them before releasing."
   exit 1
 fi
 
-if ! golangci-lint run; then
+if ! mise exec -- golangci-lint run; then
   log_error "Linting failed. Please fix issues before releasing."
   exit 1
 fi
 
-# Validate recent commit messages follow semantic commit format
+# Check the last 10 commit messages against committed.toml, the same rules the
+# commit-msg hook applies. Warns only, as the commitlint step it replaces did:
+# those commits are already on main (Renovate's squash subjects can exceed the
+# limit) and cannot be reworded without a force-push.
 log_info "Validating commit messages..."
-if command -v npx &>/dev/null; then
-  # Check last 10 commits for semantic commit format
-  if ! npx --yes @commitlint/cli@19.6.1 --from HEAD~10 --to HEAD --verbose 2>/dev/null; then
-    log_warning "Some commit messages don't follow conventional commit format"
-    log_warning "Consider using semantic commit messages: feat:, fix:, docs:, etc."
-  fi
-else
-  log_warning "npx not found. Skipping commit message validation."
-  log_warning "Install Node.js to enable commit message validation."
+if ! mise exec -- committed HEAD~10..HEAD; then
+  log_warning "Some of the last 10 commit messages don't follow the conventional commit format (see committed.toml)"
 fi
 
 # Build and test GoReleaser config
 log_info "Testing GoReleaser configuration..."
-if ! goreleaser check; then
+if ! mise exec -- goreleaser check; then
   log_error "GoReleaser configuration is invalid"
   exit 1
 fi
 
 # Test build without releasing
 log_info "Testing release build..."
-if ! goreleaser build --snapshot --clean; then
+if ! mise exec -- goreleaser build --snapshot --clean; then
   log_error "Release build failed"
   exit 1
 fi

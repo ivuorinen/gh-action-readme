@@ -84,7 +84,8 @@ services:
 
 ### Prerequisites
 
-- Go 1.26.3+
+- Go 1.26.4+ (the `go` directive in `go.mod`), or [mise](https://mise.jdx.dev/), which installs the Go version the
+  project pins
 - Git
 
 ### Build
@@ -92,7 +93,14 @@ services:
 ```bash
 git clone https://github.com/ivuorinen/gh-action-readme.git
 cd gh-action-readme
-make build
+
+# With mise (installs every tool pinned in mise.toml)
+mise trust
+mise install
+mise run build
+
+# Or with your own Go installation
+go build -o gh-action-readme .
 ```
 
 ### Install System-wide

@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+#MISE description="Generate documentation with the settings in config.yml"
+# config.yml sets no output path, so the generator writes its default README.md.
+# Run from the repository root that can overwrite the root README.md, which is
+# protected (.claude/rules/readme-protection.md): review the diff before
+# committing anything it writes.
+set -euo pipefail
+
+go run . gen --config config.yml --output-format=md

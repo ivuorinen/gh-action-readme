@@ -22,10 +22,13 @@ cd testdata/
 
 ### Prerequisites
 
-- **Go 1.26.3+** (required)
-- **golangci-lint** (for linting)
-- **pre-commit** (for git hooks)
-- **Docker** (optional, for containerized testing)
+- **[mise](https://mise.jdx.dev/)** (required): installs every other tool at the version pinned in `mise.toml`, Go
+  included (its version comes from the `toolchain` line in `go.mod`). Every tool is a prebuilt release binary.
+- **A C compiler** (optional, for `mise run test-race`: the race detector needs cgo)
+- **Docker** (optional, for containerized testing and `mise run release`)
+- **Claude Code v2.1.295 or later** (optional, for the agent hooks in `.claude/settings.json`): the guards there set
+  `"onFailure": "block"`, which earlier versions do not support. On those, a guard that fails to run (mise or python3
+  missing, an untrusted `mise.toml`) is a non-blocking error, and the tool call goes ahead unchecked.
 
 ### Quick Start
 
@@ -34,17 +37,34 @@ cd testdata/
 git clone https://github.com/ivuorinen/gh-action-readme.git
 cd gh-action-readme
 
-# Install development tools
-make devtools
+# Let mise read this repository's mise.toml, then install the pinned tools
+mise trust
+mise install
 
-# Install pre-commit hooks
-make pre-commit-install
+# Install the pre-commit and commit-msg git hooks (prek)
+mise exec -- prek install --hook-command 'mise exec -- prek'
 
-# Build and test
-make build
-make test
-make lint
+# List the tasks, then build, test and lint
+mise tasks ls
+mise run build
+mise run test
+mise run lint
 ```
+
+The installed hooks start prek through `mise exec`, so a commit made from a shell without mise activated still runs the
+pinned prek and tools, and a new prek version in `mise.toml` takes effect without reinstalling the hooks.
+
+### Tool Versions
+
+`mise.toml` is the only place tool versions live: the git hooks, the `mise run` tasks and every CI job run the binaries
+it pins. `mise.lock` records each tool's download URL and checksum for every supported platform, and CI installs with
+`--locked`, so after changing a version in `mise.toml` run `mise lock` and commit both files. Renovate updates the pins
+in `mise.toml` and the `toolchain` line in `go.mod`; on its branches, `.github/workflows/renovate-artifacts.yml` runs
+`mise lock` and pushes the regenerated lockfile, which needs the `FIXIMUS_TOKEN` repository secret.
+
+`mise lock` records install settings exported in your shell (for example `MISE_PYTHON_PRECOMPILED_ARCH`) as options on
+the tool's lock entry. CI does not set them, so it finds no matching entry and fails with "not in the lockfile". Unset
+such variables before running `mise lock`.
 
 ## 🏗️ Architecture
 
@@ -81,10 +101,13 @@ make lint
 
 ```bash
 # All tests
-make test
+mise run test
 
-# With coverage
-make test-coverage
+# With coverage (writes coverage.out and coverage.html)
+mise run coverage
+
+# Coverage gate (fails below 72.0%)
+mise run coverage-check
 
 # Specific package
 go test ./internal/generator
@@ -93,8 +116,11 @@ go test ./internal/generator
 go test -v ./...
 
 # Race condition detection
-go test -race ./...
+mise run test-race
 ```
+
+With mise activated in your shell, `go` is the version pinned for this repository; otherwise prefix the `go` commands
+with `mise exec --`.
 
 ### Test Types
 
@@ -138,30 +164,38 @@ Target: **>80%** coverage for all new code
 
 ## 🔧 Build System
 
-### Makefile Targets
+### mise Tasks
+
+Each task is a script in `.mise/tasks/`; `mise tasks ls` lists them with their descriptions.
 
 ```bash
 # Building
-make build               # Build binary
-make clean              # Clean build artifacts
+mise run build            # Build binary
+mise run clean            # Clean build, release and coverage artifacts
+mise run release          # Rehearse a release with GoReleaser (snapshot, nothing published)
 
 # Testing
-make test               # Run all tests
-make test-coverage      # Run tests with coverage
-make lint               # Run all linters
+mise run test             # Run all tests
+mise run test-race        # Run all tests under the race detector
+mise run test-property    # Run only the property-based tests, verbosely
+mise run test-mutation    # Run gremlins mutation tests
+mise run coverage         # Run tests with coverage
+mise run coverage-check   # Fail below the coverage threshold
 
-# Development
-make devtools           # Install dev tools
-make format             # Format code
-make pre-commit-install # Install git hooks
+# Code quality
+mise run lint             # Run the pre-commit hooks on all files (not commit-msg)
+mise run lint-config      # Validate .golangci.yml
+mise run format           # Format Go and YAML files
 
 # Security
-make security           # Run security scans
-make vulncheck          # Go vulnerability check
+mise run security         # Run all security scans
+mise run vuln             # Check dependencies for known vulnerabilities (osv-scanner)
+mise run licenses         # Check dependency licenses; regenerate THIRD_PARTY_LICENSES.md
 
 # Dependencies
-make deps-check         # Check outdated dependencies
-make deps-update        # Interactive dependency updates
+mise run deps-check       # Check outdated dependencies
+mise run deps-update      # Interactive dependency updates
+mise run deps-update-all  # Update every dependency
 ```
 
 ### Build Configuration
@@ -182,7 +216,7 @@ GOOS=windows GOARCH=amd64 go build
 
 - **golangci-lint** with 35+ enabled linters
 - **EditorConfig** compliance required
-- **Pre-commit hooks** for automated checking
+- **Git hooks** (prek, `.pre-commit-config.yaml`) for automated checking
 - **Zero linting violations** policy
 
 ### Code Quality Standards
@@ -197,11 +231,10 @@ GOOS=windows GOARCH=amd64 go build
 
 ```bash
 # Auto-format code
-make format
+mise run format
 
-# Check formatting
-gofmt -d .
-goimports -d .
+# Check formatting without rewriting files
+mise exec -- golangci-lint fmt --diff
 ```
 
 ## 🔄 Adding New Features
@@ -269,10 +302,11 @@ go test -bench=. -benchmem
 ### Security Scanning
 
 ```bash
-make security           # Run all scans
-make vulncheck         # Go vulnerabilities
-make trivy             # Filesystem scan
-make gitleaks          # Secrets detection
+mise run security       # Run all scans
+mise run vuln           # Go vulnerabilities (osv-scanner)
+mise run gosec          # Go source scan
+mise run trivy          # Filesystem scan (fails on HIGH or CRITICAL)
+mise run gitleaks       # Secrets detection (secrets redacted in the output)
 ```
 
 ### Secure Coding
@@ -348,7 +382,7 @@ ultimately route through `generateByFormat()` to select the output format.
 2. **Make changes** following code style guidelines
 3. **Add tests** for new functionality
 4. **Update documentation** as needed
-5. **Run quality checks** (`make test lint`)
+5. **Run quality checks** (`mise run test` and `mise run lint`)
 6. **Submit pull request** with clear description
 
 ### Pull Request Guidelines
@@ -409,8 +443,8 @@ gh-action-readme gen --verbose --github-token $GITHUB_TOKEN
 
 ```bash
 # Clean and rebuild
-make clean
-make build
+mise run clean
+mise run build
 
 # Check dependencies
 go mod verify

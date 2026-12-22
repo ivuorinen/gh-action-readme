@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+#MISE description="Run gremlins mutation tests on the parser and validation packages"
+set -euo pipefail
+
+echo "Running mutation tests on parser (gremlins)..."
+gremlins unleash --timeout-coefficient 10 --workers 1 ./internal
+echo "Running mutation tests on validation (gremlins)..."
+gremlins unleash --timeout-coefficient 20 --workers 1 ./internal/validation

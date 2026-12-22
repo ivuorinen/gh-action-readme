@@ -1,0 +1,16 @@
+# Commit message rules, checked by the commit-msg hook (committed, pinned in
+# mise.toml) and by scripts/release.sh. Conventional Commits with the types
+# below; carries over the rules of the commitlint setup this replaces.
+style = "conventional"
+allowed_types = ["feat", "fix", "docs", "style", "refactor", "perf", "test", "chore", "ci", "build", "revert"]
+subject_length = 100
+line_length = 100
+# subject_length and line_length do not count a line's last word, so a
+# 101-character header ending in a long word would pass. The hard limit counts
+# every character, as commitlint's header-max-length did.
+hard_line_length = 100
+# false only turns the capitalization check off; committed cannot require a
+# lower-case subject, so a deny-pattern hook in .pre-commit-config.yaml does.
+subject_capitalized = false
+subject_not_punctuated = true
+imperative_subject = false

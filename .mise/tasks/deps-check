@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="List Go module dependencies that have updates available"
+set -euo pipefail
+
+go list -u -m all

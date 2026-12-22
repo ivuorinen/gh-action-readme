@@ -15,30 +15,26 @@ jobs:
       contents: write
       packages: write
       id-token: write
+    env:
+      # GoReleaser and the tools its config calls: go (builds, and its
+      # `go test` / `go mod tidy` before-hooks), cosign (signs), syft (SBOMs)
+      # and osv-scanner (the `mise run licenses` before-hook, which writes the
+      # THIRD_PARTY_LICENSES.md every archive packs).
+      MISE_ENABLE_TOOLS: go,aqua:goreleaser/goreleaser,aqua:sigstore/cosign,aqua:anchore/syft,aqua:google/osv-scanner
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - name: Install the release toolchain from mise.toml
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          go-version-file: "go.mod"
-          cache: true
-
-      # Must run before GoReleaser: .goreleaser.yaml packs THIRD_PARTY_LICENSES.md
-      # into every archive, and the file is generated rather than committed.
-      - name: Generate third-party licence notices
-        run: make licenses
-
-      - name: Install cosign
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-        with:
-          cosign-release: "v3.1.6"
-
-      - name: Install syft
-        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+          version: 2026.12.14
+          # No cache: this job holds write tokens, so it never restores a cache
+          # another run could have written.
+          cache: false
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -51,11 +47,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Run GoReleaser
-        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
-        with:
-          distribution: goreleaser
-          version: "~> 2.20.0"
-          args: release --clean
+        run: mise run release-publish
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}

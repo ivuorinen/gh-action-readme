@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Validate .golangci.yml against the schema of the pinned golangci-lint"
+set -euo pipefail
+
+golangci-lint config verify --verbose

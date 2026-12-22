@@ -21,7 +21,7 @@ Strategic roadmap for gh-action-readme development and future enhancements.
 
 - **Zero Linting Violations**: Complete golangci-lint compliance
 - **EditorConfig Compliance**: Consistent formatting across codebase
-- **Security Hardening**: Integrated govulncheck, Trivy, gitleaks, CodeQL
+- **Security Hardening**: Integrated osv-scanner, gosec, Trivy, gitleaks, CodeQL
 - **Dependency Updates**: Latest Go 1.26.3, security patches applied
 
 ### Developer Experience

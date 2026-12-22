@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+#MISE description="Scan the repository filesystem with Trivy (HIGH and CRITICAL)"
+# Fails on a HIGH or CRITICAL finding: trivy exits 0 on findings unless
+# --exit-code is set, so without it `mise run security` passed with a known
+# vulnerability. security.yml runs its own SARIF scan for the Security tab.
+# trivy-secret.yaml in the repository root configures the secret scanner.
+set -euo pipefail
+
+trivy fs . --severity HIGH,CRITICAL --exit-code 1

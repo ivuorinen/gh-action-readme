@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+#MISE description="Run tests with coverage and fail below the threshold (default 72.0%)"
+# The overall-coverage floor CI enforces; ci.yml's SonarCloud step reads the
+# coverage.out this writes. SonarCloud separately gates coverage on new code
+# (80%). COVERAGE_THRESHOLD overrides the floor, which is also how the failing
+# path is exercised.
+set -euo pipefail
+
+threshold="${COVERAGE_THRESHOLD:-72.0}"
+
+go test -cover -coverprofile=coverage.out ./...
+
+total=$(go tool cover -func=coverage.out | awk '$1 == "total:" { sub("%", "", $NF); print $NF }')
+if [ -z "$total" ]; then
+	echo "❌ Could not read the total coverage from coverage.out" >&2
+	exit 1
+fi
+
+# awk rather than bc: compares the two decimals without another dependency.
+if awk -v total="$total" -v min="$threshold" 'BEGIN { exit !(total + 0 >= min + 0) }'; then
+	echo "✅ Coverage ${total}% meets threshold ${threshold}%"
+else
+	echo "❌ Coverage ${total}% is below threshold ${threshold}%"
+	exit 1
+fi

@@ -11,15 +11,16 @@ Strict gates aligned with [SonarCloud "Sonar way"](https://docs.sonarsource.com/
 
 | Metric | Threshold | Check |
 | ------ | --------- | ----- |
-| Code Coverage | ≥ 72% (overall); 80% target | `make test-coverage-check` |
-| Duplicated Lines | ≤ 3% (new code) | `make lint` (dupl) |
-| Security Rating | A (no issues) | `make security` |
-| Reliability / Maintainability | A | `make lint` |
-| Cyclomatic Complexity | ≤ 10 per function | `make lint` (gocyclo) |
-| Line Length | ≤ 120 characters | `make lint` (lll) |
+| Code Coverage | ≥ 72% (overall); 80% target | `mise run coverage-check` |
+| Duplicated Lines | ≤ 3% (new code) | `mise run lint` (dupl) |
+| Security Rating | A (no issues) | `mise run security` |
+| Reliability / Maintainability | A | `mise run lint` |
+| Cyclomatic Complexity | ≤ 10 per function | `mise run lint` (gocyclo) |
+| Line Length | ≤ 120 characters | `mise run lint` (lll) |
 
-Threshold is `COVERAGE_THRESHOLD := 72.0` in the `Makefile`. All linters, EditorConfig,
-and gitleaks run via pre-commit hooks.
+Threshold is the `COVERAGE_THRESHOLD` default (`72.0`) in `.mise/tasks/coverage-check`. All linters
+and EditorConfig checks run via the git hooks (prek, `.pre-commit-config.yaml`); gitleaks runs in
+`mise run security` and CI. Every tool version is pinned in `mise.toml` (Go in `go.mod`).
 
 ## 🚨 CRITICAL: README Protection
 
@@ -182,13 +183,13 @@ The scalar `permissions: read-all` / `write-all` / `none` shorthand is accepted 
   `testutil.WriteActionFixture(t, tmpDir, testutil.TestFixtureCompositeBasic)`).
 
 Full command reference (build, test, coverage, mutation/property testing, lint, security,
-deps, pre-commit, dependency automation, security tooling) is in `docs/development.md`; the
-Makefile is the source of truth for targets.
+deps, git hooks, dependency automation, security tooling) is in `docs/development.md`;
+`mise.toml` (tool versions) and `.mise/tasks/` (tasks, `mise tasks ls`) are the source of truth.
 
 ## 🔐 Security
 
-Enforced by pre-commit (`gitleaks`, `golangci-lint`, `editorconfig-checker`) and CI (CodeQL,
-`govulncheck`, Trivy, Nancy). All file reads use validated paths to prevent traversal:
+Enforced by the git hooks (`golangci-lint`, `editorconfig-checker`, `detect-private-key`) and CI
+(CodeQL, osv-scanner, Trivy, gitleaks). All file reads use validated paths to prevent traversal:
 
 ```go
 // templates_embed/embed.go:ReadTemplate()

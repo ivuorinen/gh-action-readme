@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+#MISE description="Update every Go module dependency to its latest version, then tidy go.mod"
+set -euo pipefail
+
+go get -u ./...
+go mod tidy
