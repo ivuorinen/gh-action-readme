@@ -417,11 +417,10 @@ def gen_filename(values: dict[str, str]) -> str:
     return values.get("--output") or ("README.md" if output_format == "md" else "")
 
 
-def gen_sources(operands: list[str], ctx: Context) -> list[str]:
+def gen_sources(target: str, ctx: Context) -> list[str]:
     """The directory of the action gen reads, where it writes unless told otherwise: two if
-    the operand can be both a file and a directory. gen takes a .yml in any case; after a
-    cd, one that is not found is taken for a file."""
-    target = operands[0] if operands else "."
+    target can be both a file and a directory. gen takes a .yml in any case; after a cd,
+    one that is not found is taken for a file."""
     found = ctx.resolve(target)
     directory = any(map(os.path.isdir, found))
     named_file = target.lower().endswith((".yml", ".yaml")) and (ctx.moves or not directory)
@@ -438,18 +437,20 @@ def gen_dirs(args: list[str], ctx: Context) -> Iterator[str]:
     if output_dir not in ("", "."):
         yield output_dir
         return
-    sources = gen_sources(operands, ctx)
-    yield from sources
+    target = operands[0] if operands else "."
+    yield from gen_sources(target, ctx)
     if "--recursive" not in flags:
         return
-    if ctx.root is not None and any(ctx.reaches_root(source, inside=True) for source in sources):
+    if ctx.root is not None and ctx.reaches_root(target, inside=True):
         yield ctx.root
-    for found in itertools.chain(*map(ctx.resolve, sources)):
+    for found in ctx.resolve(target):  # a file has nothing below it
         yield from (parent for parent, _, _ in os.walk(found))
 
 
 def check_gen(args: list[str], ctx: Context) -> str | None:
     filename = gen_filename(parse_args(args, GEN)[2])
+    if not filename:
+        return None
     writes = ctx.writes_root_readme if is_readme(filename) else ctx.writes_readme
     return README if any(writes(os.path.join(directory, filename)) for directory in gen_dirs(args, ctx)) else None
 

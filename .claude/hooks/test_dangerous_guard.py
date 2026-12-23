@@ -124,6 +124,8 @@ ALLOWED = [
     "gh-action-readme gen samples.yml",
     "gh-action-readme gen ../work/action.yml --output new.md",
     "gh-action-readme gen -r ../work",
+    "gh-action-readme gen -r ../work/a/action.yml --output mirror",
+    "gh-action-readme gen -r odd -f html",
     "gh-action-readme gen -r ../work --output sub/new.md",
     "go run . gen testdata/example-action/",
     "go run . gen testdata/example-action/action.yml",
