@@ -32,6 +32,7 @@ import json
 import os
 import re
 import sys
+from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 
 from bash_lexer import RESERVED, Command, Lexer, defines_function, simple_commands
@@ -96,11 +97,6 @@ class Context:
     def writes_root_readme(self, path: str) -> bool:
         """Whether path, which names a README.md, is the one in the repository root."""
         return self.reaches_root(os.path.dirname(path)) or self.root in map(os.path.dirname, self.resolve(path))
-
-    def links_root_readme(self, directory: str, name: str) -> bool:
-        """Whether a symlink called name, anywhere under directory, leads to the root README.md."""
-        targets = (links(found).get(name.lower(), set()) for found in self.resolve(directory))
-        return any(is_readme(path) and os.path.dirname(path) == self.root for path in itertools.chain(*targets))
 
 
 @functools.cache
@@ -434,24 +430,28 @@ def gen_sources(operands: list[str], ctx: Context) -> list[str]:
     return [os.path.dirname(target), target] if directory else [os.path.dirname(target)]
 
 
-def writes_below(directory: str, filename: str, ctx: Context) -> bool:
-    """Whether gen -r, which writes filename next to every action under directory, can write
-    the root README.md."""
-    holds_root = is_readme(filename) and ctx.reaches_root(directory, inside=True)
-    return holds_root or ctx.links_root_readme(directory, filename)
+def gen_dirs(args: list[str], ctx: Context) -> Iterator[str]:
+    """The directories gen can write its file to: --output-dir, or the action's own. With
+    -r it writes next to every action it finds, which can be in any directory below."""
+    flags, operands, values = parse_args(args, GEN)
+    output_dir = values.get("-o", values.get("--output-dir", "."))
+    if output_dir not in ("", "."):
+        yield output_dir
+        return
+    sources = gen_sources(operands, ctx)
+    yield from sources
+    if "--recursive" not in flags:
+        return
+    if ctx.root is not None and any(ctx.reaches_root(source, inside=True) for source in sources):
+        yield ctx.root
+    for found in itertools.chain(*map(ctx.resolve, sources)):
+        yield from (parent for parent, _, _ in os.walk(found))
 
 
 def check_gen(args: list[str], ctx: Context) -> str | None:
-    flags, operands, values = parse_args(args, GEN)
-    filename, output_dir = gen_filename(values), values.get("-o", values.get("--output-dir", "."))
-    shared = output_dir not in ("", ".")  # every file lands in output_dir, not next to its action
-    dirs = [output_dir] if shared else gen_sources(operands, ctx)
+    filename = gen_filename(parse_args(args, GEN)[2])
     writes = ctx.writes_root_readme if is_readme(filename) else ctx.writes_readme
-    if any(writes(os.path.join(directory, filename)) for directory in dirs):
-        return README
-    if shared or "--recursive" not in flags:
-        return None
-    return README if any(writes_below(directory, filename, ctx) for directory in dirs) else None
+    return README if any(writes(os.path.join(directory, filename)) for directory in gen_dirs(args, ctx)) else None
 
 
 def check_go(args: list[str], ctx: Context) -> str | None:

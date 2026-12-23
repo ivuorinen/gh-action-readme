@@ -123,7 +123,8 @@ ALLOWED = [
     # gen into another directory, or to another file
     "gh-action-readme gen samples.yml",
     "gh-action-readme gen ../work/action.yml --output new.md",
-    "gh-action-readme gen -r ../work --output new.md",
+    "gh-action-readme gen -r ../work",
+    "gh-action-readme gen -r ../work --output sub/new.md",
     "go run . gen testdata/example-action/",
     "go run . gen testdata/example-action/action.yml",
     "go run . gen testdata/example-action --output example-README.md",
@@ -356,6 +357,8 @@ BLOCKED = [
     "gh-action-readme gen ../work/action.yml --output mirror",
     "gh-action-readme gen testdata/example-action -o ../work --output mirror",
     "gh-action-readme gen -r .. --output mirror",
+    "gh-action-readme gen -r ../work --output sub/mirror",
+    "gh-action-readme gen -r ../work --output up/README.md",
     # a function, whatever it does: only a shell can follow its arguments
     "f() { echo ok; }",
     'f() { cp x "$1"; }; f README.md',
@@ -376,6 +379,7 @@ BLOCKED = [
     'f g() { cp x "$1"; }; f README.md',
     '() { cp x "$1"; } README.md',
     'a=();() { cp x "$1"; } README.md',
+    'a=;() { cp x "$1"; } README.md',
     "function { cp x $argv; } README.md",
     "'a='() { cp x \"$1\"; }; 'a=' README.md",
     # a coproc, which can define one
@@ -460,7 +464,7 @@ class ScanTest(unittest.TestCase):
             "odd/README.md",
             "odd/sub",
             "testdata/example-action",
-            "../work",
+            "../work/a/sub",
         ):
             os.makedirs(os.path.join(self.repo, path))
         for path in ("README.md", "action.yml", "ACTION.YML", "odd/sub/shortcut", "testdata/example-action/action.yml"):
@@ -469,6 +473,8 @@ class ScanTest(unittest.TestCase):
         os.symlink("../README.md", os.path.join(self.repo, "sub", "alias"))
         os.symlink("..", os.path.join(self.repo, "sub", "shortcut"))
         os.symlink("../repo/README.md", os.path.join(self.scratch, "work", "mirror"))
+        os.symlink("../../../repo/README.md", os.path.join(self.scratch, "work", "a", "sub", "mirror"))
+        os.symlink("../../repo", os.path.join(self.scratch, "work", "a", "up"))
 
     def test_allowed(self) -> None:
         for command in ALLOWED:
@@ -479,6 +485,10 @@ class ScanTest(unittest.TestCase):
         for command in BLOCKED:
             with self.subTest(command=command[:200]):
                 self.assertNotEqual(scan(command, self.repo), "")
+
+    def test_gen_below_a_directory_that_can_hold_the_repository(self) -> None:
+        holder = os.path.basename(self.scratch)
+        self.assertNotEqual(scan(f'cd "$D"; gh-action-readme gen -r {holder}', self.repo), "")
 
     def test_long_commands_are_read_in_linear_time(self) -> None:
         for command in SLOW:

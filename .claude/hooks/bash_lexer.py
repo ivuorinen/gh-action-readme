@@ -275,6 +275,6 @@ def defines_function(tokens: list[Token], commands: list[Command]) -> bool:
             continue
         run = "".join(after.text for after in tokens[i : i + 2] if after.kind == "op")
         array = i > 0 and tokens[i - 1].literal and tokens[i - 1].text.endswith("=")
-        if "()" in (run[2:] if array else run):
+        if "()" in (run.removeprefix("()") if array else run):
             return True
     return any(command.keyword in ("function", "coproc") for command in commands)
