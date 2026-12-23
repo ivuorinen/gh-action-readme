@@ -46,7 +46,7 @@
 "aqua:aquasecurity/trivy" = "0.77.0"
 
 # --- formatters and linters the git hooks run ----------------------------------
-"aqua:editorconfig-checker/editorconfig-checker" = "4.0.2"
+"aqua:editorconfig-checker/editorconfig-checker" = "4.1.0"
 "aqua:google/yamlfmt" = "0.21.0"
 # Replaces markdownlint-cli2 (Node); takes its rule settings from
 # .markdownlint.json.
