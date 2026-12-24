@@ -31,7 +31,7 @@ jobs:
       - name: Install the release toolchain from mise.toml
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          version: 2026.12.14
+          version: 2026.12.15
           # No cache: this job holds write tokens, so it never restores a cache
           # another run could have written.
           cache: false

@@ -33,7 +33,7 @@ jobs:
         # each step below runs the same task a local run does.
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          version: 2026.12.14
+          version: 2026.12.15
           cache_key_prefix: mise-test # the Lint job caches a different tool set
       - name: Run unit tests with coverage gate
         run: mise run coverage-check
@@ -118,7 +118,7 @@ jobs:
       - name: Install the linters from mise.toml
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          version: 2026.12.14
+          version: 2026.12.15
           cache_key_prefix: mise-lint # the test job caches a different tool set
 
       - name: golangci-lint

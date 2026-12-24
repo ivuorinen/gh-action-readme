@@ -47,7 +47,7 @@ jobs:
       - name: Install the scanner from mise.toml
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          version: 2026.12.14
+          version: 2026.12.15
           cache_key_prefix: mise-vuln
 
       - name: Check dependencies for known vulnerabilities
@@ -71,7 +71,7 @@ jobs:
       - name: Install Trivy from mise.toml
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          version: 2026.12.14
+          version: 2026.12.15
           # No cache: this job holds write tokens, so it never restores a cache
           # another run could have written.
           cache: false
@@ -114,7 +114,7 @@ jobs:
       - name: Install gitleaks from mise.toml
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          version: 2026.12.14
+          version: 2026.12.15
           cache_key_prefix: mise-gitleaks
 
       - name: Run gitleaks to detect secrets
@@ -139,7 +139,7 @@ jobs:
       - name: Install Go and Trivy from mise.toml
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          version: 2026.12.14
+          version: 2026.12.15
           cache: false # this job holds a write token; same reasoning as the trivy job
 
       - name: Build the bin
