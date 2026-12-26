@@ -33,7 +33,7 @@
 # The standalone scanner behind `mise run gosec`.
 "aqua:securego/gosec" = "2.31.0"
 # Mutation testing (`mise run test-mutation`).
-"github:go-gremlins/gremlins" = { version = "0.10.0", version_prefix = "v" }
+"github:go-gremlins/gremlins" = { version = "0.10.1", version_prefix = "v" }
 # Interactive dependency upgrades (`mise run deps-update`).
 "aqua:oligot/go-mod-upgrade" = "0.13.0"
 
