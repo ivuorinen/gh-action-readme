@@ -72,7 +72,7 @@ python = "3.14.11"
 "aqua:j178/prek" = "0.6.2"
 
 # --- build and release ---------------------------------------------------------
-"aqua:goreleaser/goreleaser" = "2.20.6"
+"aqua:goreleaser/goreleaser" = "2.20.7"
 # goreleaser shells out to these during `mise run release` and in release.yml:
 # `signs.cmd: cosign` and the `sboms` block (syft).
 "aqua:sigstore/cosign" = "3.1.7"
