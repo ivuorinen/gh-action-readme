@@ -41,7 +41,7 @@
 # Replaces govulncheck, which ships no release binaries: osv-scanner embeds the
 # govulncheck library and runs Go call analysis with the go on PATH. Its
 # --licenses allowlist also replaces go-licenses (`mise run licenses`).
-"aqua:google/osv-scanner" = "2.8.0"
+"aqua:google/osv-scanner" = "2.8.1"
 "aqua:gitleaks/gitleaks" = "8.30.1"
 "aqua:aquasecurity/trivy" = "0.77.0"
 
